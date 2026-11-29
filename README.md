@@ -142,6 +142,8 @@ Your post body in Markdown...
 
 No model ever touches a file written this way (bar the best-effort image captioning at build time, which you can ignore). This is the path for posts you want full control over, or for content an assistant of your choice has already finished.
 
+Ingestion would also do the bookkeeping that this path leaves to you: `announce: pending` (without it the post is never announced), tags spelled the way the site already spells them, quoted frontmatter. [`engine/docs/writing-content-directly.md`](engine/docs/writing-content-directly.md) lists every rule, and is written so you can hand it to an assistant as-is. `./publish.sh --check` checks the result.
+
 **Standalone pages** (an about page, a colophon) work the same way but live in `content_pipeline/pages/`. A file `pages/about.md` renders to `/about.html` at the site root - no date, no tags, no feed entry - and only needs `title` and `description` in its frontmatter.
 
 Two things worth knowing about them. A page named `index.md` claims `/` and replaces the post feed there, which is how you run a site whose front page is a landing page rather than a river of posts. And adding `layout: panel` to a page's frontmatter sets its title in a narrow left-hand column with the body beside it, in a sans face on a wider measure - signage rather than an article. Both are opt-in; a page without them renders exactly as before.
@@ -194,6 +196,23 @@ The subscribe button is Podlove's, vendored into the theme by
 It is what turns a feed URL into one tap in whichever podcast app someone
 actually uses.
 
+## Scheduling releases
+
+A post with a `published:` time in the future is left out of the build until that time: no page, no feed entry, no audio in `public/`, no announcement. Everything else is live as always, so a site that never schedules anything builds exactly as before.
+
+```yaml
+date: 2026-12-04
+published: "2026-12-04 07:00:00+01:00"
+```
+
+```bash
+./publish.sh --ingest --release "2026-12-04 07:00"   # schedule a batch of drafts
+./publish.sh --build --scheduled                      # preview them locally (cannot be deployed)
+./publish.sh --release                                # for a timer: ship whatever has come due
+```
+
+A static site cannot publish by itself, so `--release` is meant to run from a timer at the release time. It uploads and announces only when something has come due since the last deploy. [`engine/docs/scheduling.md`](engine/docs/scheduling.md) covers the rules, timezones (`site.timezone`) and a ready-made systemd timer.
+
 ## Interacting with the system
 
 Everything runs through `publish.sh`. The three stages - ingest, build, deploy - each run on their own so you can stop and check between them:
@@ -205,6 +224,8 @@ Everything runs through `publish.sh`. The three stages - ingest, build, deploy -
 ./publish.sh --serve      # serve public/ at http://127.0.0.1:8000 so you can look at it
 ./publish.sh --rebuild    # skip AI, rebuild public/ from current content, then deploy
 ./publish.sh --deploy     # upload the existing public/ as-is
+./publish.sh --check      # check posts written straight into content/
+./publish.sh --release    # for a timer: build, deploy only if a scheduled post came due
 ./publish.sh --help       # full list of modes
 ```
 

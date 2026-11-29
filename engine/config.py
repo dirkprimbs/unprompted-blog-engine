@@ -149,6 +149,30 @@ SITE_TAGLINE = str(_cfg['site'].get('tagline') or '').strip()
 SITE_LANGUAGE = str(_cfg['site'].get('language') or 'en').strip()
 
 
+def _timezone():
+    """site.timezone: the IANA zone release times are typed in (e.g.
+    "Europe/Berlin"), or None for the build machine's own.
+
+    Optional and only read by scheduling: `ingest.py --release "2026-12-04
+    07:00"` means 07:00 here, and the build report shows release times here. It
+    matters when the author and the audience live in different zones - the
+    show's 07:00 is the audience's. Frontmatter always carries an explicit
+    offset, so changing this later never moves a post that is already
+    scheduled."""
+    raw = _cfg['site'].get('timezone')
+    if raw in (None, ''):
+        return None
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(str(raw).strip())
+    except Exception:
+        _fail(f"❌ '{SITE_CONFIG_PATH}': site.timezone {raw!r} is not an IANA "
+              f"time zone (write it like \"Europe/Berlin\").")
+
+
+SITE_TIMEZONE = _timezone()
+
+
 def _llms_txt():
     """site.llms_txt: publish /llms.txt and a Markdown copy of every page.
 

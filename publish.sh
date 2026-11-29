@@ -19,13 +19,26 @@ Usage: ./publish.sh [option]
   (no option)   Full pipeline: ingest drafts from content_pipeline/sources/,
                 build, ask for confirmation, then deploy.
   --rebuild     Skip ingestion. Rebuild from existing content, confirm, deploy.
-  --ingest      Ingest drafts only. No build, no upload.
-  --build       Build only. No confirmation, no upload. Safe to run anytime.
+  --ingest [--release "YYYY-MM-DD HH:MM"]
+                Ingest drafts only. No build, no upload. With --release, every
+                draft in the batch is scheduled for that moment (site.timezone,
+                else this machine's zone).
+  --build [--scheduled]
+                Build only. No confirmation, no upload. Safe to run anytime.
+                Scheduled posts are left out until their time; --scheduled
+                includes them for a local look, and such a build cannot be
+                deployed until a normal build replaces it.
+  --check [file ...]
+                Check posts in content_pipeline/content/ for the mistakes the
+                build would only skip or publish wrong - meant for posts written
+                there directly, without --ingest. Exit 1 on errors.
   --serve [port]
                 Serve the built public/ on 127.0.0.1 (default port 8000) so you
                 can look at it in a browser. Ctrl-C to stop. No build, no upload.
   --deploy      Upload the existing public/ as-is. No rebuild, no confirmation
                 prompt - passing the flag IS the confirmation.
+  --release     For a timer: build, and upload + announce only if a scheduled
+                post has come due since the last deploy. No prompt.
   --setup       Re-run dependency diagnostics and create missing folders.
   --help        Show this message.
 
@@ -210,11 +223,11 @@ fi
 # local models or an API key inherited from the shell; its model checks report
 # missing keys. Source the file below whenever it exists, in every mode.
 case "${1:-}" in
-    ""|--rebuild|--deploy)
+    ""|--rebuild|--deploy|--release)
         if [ ! -f "$CONFIG_FILE" ]; then
             echo "❌ Missing $CONFIG_FILE"
             echo "💡 Copy publish.local.example.sh to publish.local.sh and add your FTP credentials."
-            echo "   (--ingest, --build and --serve work without it.)"
+            echo "   (--ingest, --build, --check and --serve work without it.)"
             exit 1
         fi
         ;;
@@ -243,7 +256,8 @@ fi
 # Compile the static site and inject static/ assets into public/.
 compile_site() {
     echo "🔨 Compiling Medium-style static pages..."
-    python3 engine/build_blog.py
+    # "$@" is empty or --scheduled; build_blog.py rejects anything else.
+    python3 engine/build_blog.py "$@"
 
     # Copy manual static files into public before syncing.
     # --preserve=timestamps is important: a plain cp resets each file's mtime to
@@ -370,6 +384,15 @@ require_built_site() {
 # Upload, then announce, then - only if announcing rewrote frontmatter - rebuild
 # and upload a second time so the new comment threads are baked into the pages.
 deploy() {
+    # A --scheduled preview build contains posts that are not released yet.
+    # Every route to an upload passes through here, so this is the one place
+    # that has to refuse it.
+    if [ -f "public/.scheduled-preview" ]; then
+        echo "❌ public/ is a --scheduled preview and includes unreleased posts."
+        echo "💡 Run ./publish.sh --build (without --scheduled), then deploy."
+        exit 1
+    fi
+
     # First sync: publish the pages so their URLs resolve. This must happen
     # BEFORE announcing, so Mastodon can fetch a working link-preview card for
     # the toot (option b: perfect preview, at the cost of a possible second sync).
@@ -391,6 +414,10 @@ deploy() {
         compile_site
         ftp_sync
     fi
+
+    # Record which live set is now online, so --release can tell next time
+    # whether anything new has come due.
+    python3 engine/release.py mark-deployed || true
 
     echo "🎉 Success! Your blog has been updated and is live!"
 }
@@ -460,7 +487,7 @@ run_ingestion() {
         # ingest.py decides the output filename (dated, derived from the title), so
         # we don't guess it here. On failure ingest.py removes its own partial
         # output before exiting non-zero, so there is nothing for us to clean up.
-        if python3 engine/ingest.py "$DRAFT_FILE"; then
+        if python3 engine/ingest.py "$DRAFT_FILE" "${INGEST_ARGS[@]}"; then
             mv "$DRAFT_FILE" "content_pipeline/processed/$FILENAME"
             echo "📦 Moved $FILENAME to processed/"
             PROCESSED_COUNT=$((PROCESSED_COUNT + 1))
@@ -481,8 +508,19 @@ run_ingestion() {
 # An empty $1 falls through to batch ingestion below; anything unrecognised is
 # rejected rather than silently treated as "run the full pipeline", so a typo
 # like --rebiuld can't ingest and deploy when you meant to skip ingestion.
+INGEST_ARGS=()
 case "${1:-}" in
     --ingest)
+        if [ -n "${2:-}" ]; then
+            if [ "$2" != "--release" ] || [ -z "${3:-}" ] || [ -n "${4:-}" ]; then
+                echo "❌ Usage: ./publish.sh --ingest [--release \"YYYY-MM-DD HH:MM\"]"
+                exit 1
+            fi
+            # Checked once up front, so a typo fails before a model is called.
+            RELEASE_AT=$(python3 engine/release.py parse "$3") || { echo "$RELEASE_AT"; exit 1; }
+            echo "⏳ Every draft in this batch is scheduled for $RELEASE_AT"
+            INGEST_ARGS=(--release "$3")
+        fi
         echo "📥 Ingest Mode. Processing drafts only - nothing will be built or uploaded..."
         run_ingestion
         if [ "$DRAFT_TOTAL" -eq 0 ]; then
@@ -497,14 +535,43 @@ case "${1:-}" in
         exit 0
         ;;
     --build)
+        if [ -n "${2:-}" ] && { [ "$2" != "--scheduled" ] || [ -n "${3:-}" ]; }; then
+            echo "❌ Usage: ./publish.sh --build [--scheduled]"
+            exit 1
+        fi
         echo "🔨 Build Mode. Compiling only - nothing will be uploaded..."
-        compile_site
+        compile_site ${2:+"$2"}
         preview_banner
-        echo "💡 When it looks right, ship it with: ./publish.sh --deploy"
+        if [ "${2:-}" = "--scheduled" ]; then
+            echo "💡 Preview only - it includes unreleased posts and cannot be deployed."
+            echo "   Run ./publish.sh --build again before shipping."
+        else
+            echo "💡 When it looks right, ship it with: ./publish.sh --deploy"
+        fi
+        exit 0
+        ;;
+    --release)
+        # Meant for a timer (see engine/docs/scheduling.md), so it never asks.
+        # The rule is "released by now", not "released at exactly now": a run
+        # that fires late, or after the machine was off, still releases
+        # everything that came due in between.
+        echo "⏰ Release Mode. Building, then uploading only if something came due..."
+        compile_site
+        if ! python3 engine/release.py changed; then
+            echo "✅ Nothing new to release since the last deploy. Nothing uploaded."
+            exit 0
+        fi
+        require_built_site
+        deploy
         exit 0
         ;;
     --serve)
         serve_site "${2:-}"
+        ;;
+    --check)
+        # See engine/docs/writing-content-directly.md for the rules it checks.
+        python3 engine/check_content.py "${@:2}"
+        exit $?
         ;;
     --deploy)
         echo "☁️  Deploy Mode. Uploading the existing public/ without rebuilding..."

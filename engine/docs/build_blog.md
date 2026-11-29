@@ -246,6 +246,28 @@ self-hosted paths become part of the source, so captioning happens once and
 rebuilds stay cheap and offline. Files are only rewritten when something
 actually changed (mtimes preserved otherwise).
 
+A post withheld by the release gate gets all of the above on the content/
+side, but none of its media is copied into public/ - see `_mirror_public()`.
+
+### `_mirror_public(filename, src, dest)`
+
+The one place hosted media is copied into public/, for images in both branches
+and audio in both branches of `_host_audio_links()`. A no-op for a post in
+`WITHHELD_FILES`. Audio keeps its author's filename, so a copy made early would
+be downloadable at a guessable URL before its episode is out.
+
+### `scan_releases(now=None)` / `_frontmatter_of(filepath)` / `_report_withheld(scheduled)`
+
+The release gate (rules in [`scheduling.md`](scheduling.md)), run at the top of
+`build_site()` before anything touches public/. It returns
+`{filename: (slug, release time or None, released)}`. **An unreadable
+`published:` raises SystemExit** listing every such file, because building
+would mean guessing whether a post meant to wait should go out now. The
+frontmatter is read without the link-healing pass; a file whose frontmatter
+does not parse counts as live here and is reported by `parse_markdown_file()`
+as before. `_report_withheld()` prints the `⏳ Withheld` list, or the preview
+notice under `--scheduled`.
+
 ### `_optimize_content_asset(disk_path)`
 
 Runs one file in content_pipeline/content/assets/ through `images.optimize()`
@@ -629,6 +651,12 @@ would tie and be ordered arbitrarily. That matters for an imported archive,
 where the feed being replaced had real timestamps and subscribers would see the
 order change.
 
+Both are read by `release.parse_timestamp()`, the reader the release gate uses,
+so a post's release moment and its feed `pubDate` cannot disagree. An offset
+(`07:00:00+01:00`) is honoured; a naive value is UTC, as it always was, so feed
+dates for existing posts are unchanged. An unreadable value falls through to
+the next key, and finally to "now".
+
 ### `_episode_xml(post)`
 
 The `<enclosure>` and `<itunes:duration>` for the **main** `feed.xml`, or `''`
@@ -861,11 +889,14 @@ registers every copy, turning the key off makes the stale sweep remove them.
 The whole compile, in order. Each step exists where it does because a
 later one depends on it:
 
-1. Load engine/templates/base.html, and process_content_media() first, so every
-   image is self-hosted and captioned before any post is parsed.
-2. Collect valid_slugs from every post's frontmatter BEFORE parsing any of
-   them, so the link healer in parse_markdown_file() can already see posts
-   that come later in the directory listing.
+1. Load engine/templates/base.html. Run the release gate (`scan_releases()`)
+   and fill `WITHHELD_FILES` - left empty under `--scheduled` - then
+   process_content_media(), so every image is self-hosted and captioned before
+   any post is parsed and no withheld post's media reaches public/.
+2. Collect valid_slugs from every released post's frontmatter BEFORE parsing
+   any of them, so the link healer in parse_markdown_file() can already see
+   posts that come later in the directory listing. Withheld posts are skipped
+   here and in step 3, so a link to one heals to plain text until it is out.
 3. Parse each post, sort newest-first, and render the article pages -
    prev/next navigation, the comments block, og:image and
    JSON-LD (both emitted only for posts that have their own image).
@@ -876,13 +907,18 @@ later one depends on it:
    the main feed and one feed per tag (`display.feed_items` each), search-index.json,
    llms.txt and the per-page Markdown copies (`site.llms_txt` only), and
    the generated .htaccess.
-6. Sweep public/: anything not written by this run and not destined to be
+6. Write content_pipeline/content/release_state.json (`release.write_state()`).
+   Under `--scheduled`, write `public/.scheduled-preview`, which publish.sh
+   refuses to deploy; otherwise delete it before the sweep would report it.
+7. Sweep public/: anything not written by this run and not destined to be
    overwritten by publish.sh's static copies is stale, so it is deleted,
    then empty directories are removed.
 
 A post that fails to parse is skipped and reported rather than aborting
 the build - but note it then counts as stale, so its previously published
-page is swept in step 6.
+page is swept in step 7. The same holds for a post whose `published:` is moved
+into the future after release: its page leaves public/, and the next deploy
+removes it from the server.
 
 Never deletes public/ wholesale: every write goes through
 write_file_if_changed / copy_asset_if_changed so unchanged files keep

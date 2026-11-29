@@ -140,6 +140,12 @@ EXISTING_TAGS_PATH = os.path.join(CONTENT_DIR, "existing_tags.json")
 # migrated back catalogue building offline after the first run.
 REMOTE_AUDIO_LEDGER_PATH = os.path.join(CONTENT_DIR, "remote_audio.json")
 
+# Scheduled publishing (see release.py). The build records which posts it made
+# live and which it held back; a successful deploy records which live set it
+# shipped. `publish.sh --release` uploads only when the two differ.
+RELEASE_STATE_PATH = os.path.join(CONTENT_DIR, "release_state.json")
+DEPLOYED_STATE_PATH = os.path.join(CONTENT_DIR, "deployed_state.json")
+
 # Comment moderation: which Mastodon replies this site declines to reproduce
 # (and, for threads switched to curated mode, which ones it will). Unlike the
 # two ledgers above this file is hand-maintained - nothing generates it - but it

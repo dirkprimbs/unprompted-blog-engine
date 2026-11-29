@@ -76,6 +76,9 @@ from urls import SITE_URL, POSTS_DIR
 # filesystem layout we can't resolve means we'd scan the wrong directory and
 # silently announce nothing. Better to fail loudly at import time.
 from paths import CONTENT_DIR, PUBLIC_DIR, STATIC_SOURCE_DIRS
+# The release gate, shared with the build so a post is announced exactly when
+# its page exists. Stdlib-only, so importing it drags nothing else in.
+import release
 
 # The two announcement prefixes, so which hashtag opens a post is the site's
 # decision rather than this file's, and the two languages they are posted under
@@ -779,6 +782,10 @@ def _announce_all():
         return 0
 
     print(f"   Announcing on: {', '.join(p['name'] for p in enabled)}")
+    # Read from this module's CONTENT_DIR rather than paths.py's constant, so
+    # the ledger and the posts it describes always come from the same folder.
+    built_live = release.built_live_slugs(os.path.join(
+        CONTENT_DIR, os.path.basename(release.RELEASE_STATE_PATH)))
     changed = 0
     # Whether any network write has happened yet in this run; gates the pause so
     # the first announcement goes out immediately.
@@ -798,6 +805,19 @@ def _announce_all():
             continue
 
         metadata = yaml.safe_load(fm)
+        # A scheduled post is announced when it goes live, not when it is
+        # written: until then its page does not exist, so the link would 404
+        # and the toot would announce something nobody can read. It stays
+        # pending, and the release run that publishes it announces it. An
+        # unreadable release time is skipped rather than guessed - the build
+        # refuses it too, so it cannot be live either.
+        try:
+            if not release.is_released(metadata, where=f"{filename}: published"):
+                print(f"   ⏳ '{filename}' is scheduled - announcing on release.")
+                continue
+        except release.ReleaseError as exc:
+            print(f"   ⚠️  Not announcing - {exc}")
+            continue
         states = metadata.get('announcement_state', {})
         if not isinstance(states, dict):
             raise ValueError(f'Invalid announcement_state in {path}')
@@ -836,6 +856,15 @@ def _announce_all():
         if not slug.endswith(".html"):
             slug += ".html"
         url = f"{SITE_URL}/{POSTS_DIR}/{slug}"
+        # The clock alone is not enough: deploy uploads what the last build
+        # wrote, and a post whose release time passed between that build and
+        # this run has no page online yet. Announce only what was built live.
+        # (No recorded build - a site that has not built since upgrading -
+        # falls back to the time check above, as before.)
+        if built_live is not None and slug not in built_live:
+            print(f"   ⏳ '{filename}' is not in the last build yet - "
+                  f"announcing after the next one.")
+            continue
         image = card_image_path(fm, body, episode)
 
         todo = [p for p in enabled if not _has_coordinates(fm, p)]

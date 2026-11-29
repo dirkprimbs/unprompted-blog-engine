@@ -17,6 +17,7 @@ import email.utils
 import llm    # shared model layer: roles, call_model, generate_alt_text
 import images # build-time image optimisation (optional Pillow dependency)
 import audio  # episode length/size/MIME (optional mutagen dependency)
+import release  # the scheduled-publishing gate (published: in the future)
 from urls import (
     SITE_URL, POSTS_DIR, TAGS_DIR, FEEDS_DIR, AUDIO_DIR,
     PODCAST_FEED_NAME, PODCAST_PAGE_NAME, ARCHIVE_PAGE_NAME,
@@ -38,7 +39,7 @@ from config import (
     IMAGE_MAX_WIDTH, IMAGE_JPEG_QUALITY, IMAGE_MIN_BYTES,
     PODCAST, PODCAST_ENABLED, REDIRECTS, ARCHIVE_HEADING,
     SITE_LANGUAGE, THEME, HEADER, same_profile_url, TRANSCRIPT_HEADING,
-    LLMS_TXT,
+    LLMS_TXT, SITE_TIMEZONE,
 )
 from paths import (
     REPO_ROOT, TEMPLATE_PATH, SITE_TEMPLATE_PATH, STATIC_SOURCE_DIRS,
@@ -58,6 +59,16 @@ GENERATED_FILES = set()
 # Bytes saved by image optimisation this run, one entry per image, so the build
 # can report the total. Only ever appended to when something actually changed.
 IMAGE_BYTES_SAVED = []
+
+# `build_blog.py --scheduled`: build as if every scheduled post were already
+# released, for previewing them locally. Such a build leaves
+# release.PREVIEW_MARKER_PATH in public/ and publish.sh refuses to deploy it.
+INCLUDE_SCHEDULED = False
+
+# Content filenames held back by the release gate in this build. Set by
+# build_site() before media processing, because hosting a withheld episode's
+# audio in public/ would publish it at a predictable URL ahead of its post.
+WITHHELD_FILES = set()
 
 def esc(value):
     return html.escape(str(value), quote=True)
@@ -1013,7 +1024,7 @@ def _host_audio_links(text, filepath, filename, audio_claims):
             disk = os.path.join(CONTENT_AUDIO_DIR, name)
             if os.path.exists(disk):
                 _claim_audio(audio_claims, name, filename, disk)
-                copy_asset_if_changed(disk, os.path.join(PUBLIC_AUDIO_DIR, name))
+                _mirror_public(filename, disk, os.path.join(PUBLIC_AUDIO_DIR, name))
             else:
                 print(f"   ⚠️  Hosted audio missing on disk ('{filename}'): {src}")
             out_lines.append(line)
@@ -1031,7 +1042,7 @@ def _host_audio_links(text, filepath, filename, audio_claims):
         _claim_audio(audio_claims, name, filename, hosted)
         os.makedirs(CONTENT_AUDIO_DIR, exist_ok=True)
         copy_asset_if_changed(resolved, hosted)
-        copy_asset_if_changed(hosted, os.path.join(PUBLIC_AUDIO_DIR, name))
+        _mirror_public(filename, hosted, os.path.join(PUBLIC_AUDIO_DIR, name))
         size = os.path.getsize(hosted)
         print(f"   🎧 Hosted episode audio: {name} ({size // 1024:,} KB)")
 
@@ -1063,6 +1074,19 @@ def _claim_audio(audio_claims, name, filename, disk_path):
               f"per post. Rename one of the files.")
         sys.exit(1)
     audio_claims.setdefault(name, (filename, disk_path))
+
+
+def _mirror_public(filename, src, dest):
+    """Copy a post's hosted media into public/ - unless the post is withheld.
+
+    The content/ side still happens for a scheduled post (the file is hosted,
+    the Markdown repointed, alt text written), so release day changes nothing
+    but what is published. Only the public copy waits: episode audio keeps its
+    author's filename, so a file mirrored early would be downloadable at a
+    guessable URL before its episode exists."""
+    if filename in WITHHELD_FILES:
+        return
+    copy_asset_if_changed(src, dest)
 
 
 def process_content_media():
@@ -1123,7 +1147,7 @@ def process_content_media():
                     # converted, the post points at the .jpg and this is a
                     # header-read no-op on every later build.
                     disk, new_src = _optimize_content_asset(disk)
-                    copy_asset_if_changed(disk, os.path.join(PUBLIC_DIR, new_src))
+                    _mirror_public(filename, disk, os.path.join(PUBLIC_DIR, new_src))
                     if alt_needed and can_caption:
                         with open(disk, 'rb') as fh:
                             image_for_alt = (fh.read(), _guess_mime(disk))
@@ -1142,8 +1166,8 @@ def process_content_media():
                     # Optimise the hosted copy, never the author's original file
                     # wherever it happens to live on disk.
                     hosted, new_src = _optimize_content_asset(hosted)
-                    copy_asset_if_changed(
-                        hosted, os.path.join(PUBLIC_ASSETS_DIR, os.path.basename(hosted)))
+                    _mirror_public(filename, hosted, os.path.join(
+                        PUBLIC_ASSETS_DIR, os.path.basename(hosted)))
                     if alt_needed and can_caption:
                         with open(hosted, 'rb') as fh:
                             image_for_alt = (fh.read(), _guess_mime(hosted))
@@ -2783,26 +2807,22 @@ def item_pubdate(post):
     be ordered arbitrarily. That matters for an imported archive, where the feed
     being replaced had real timestamps and subscribers would see the order
     change.
-    """
-    raw = post.get('published') or post.get('date')
 
-    # Frontmatter carries wall-clock times with no zone, and they are read as
-    # UTC. datetime.timestamp() on a naive value would read them as the *build
-    # machine's* local time instead, which silently shifts every date in the
-    # feed by the builder's offset - and makes a migrated episode disagree with
-    # the pubDate its old feed published, which is the one thing an import must
-    # reproduce exactly.
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+    Timestamps go through release.parse_timestamp(), the same reader as the
+    release gate, so the moment a post goes live and the moment its feed item
+    claims cannot disagree. A value with an offset ("07:00:00+01:00", which is
+    what a scheduled post carries) is honoured; one without is read as UTC -
+    never as the build machine's local time, which would silently shift every
+    date in the feed by the builder's offset and make a migrated episode
+    disagree with the pubDate its old feed published.
+    """
+    for key in ('published', 'date'):
         try:
-            dt = datetime.strptime(str(raw).replace('Z', '').strip()[:19], fmt)
-            return email.utils.format_datetime(dt.replace(tzinfo=timezone.utc),
-                                               usegmt=True)
-        except (ValueError, TypeError):
+            when = release.parse_timestamp(post.get(key), key)
+        except release.ReleaseError:
             continue
-    if isinstance(raw, datetime):
-        if raw.tzinfo is None:
-            raw = raw.replace(tzinfo=timezone.utc)
-        return email.utils.format_datetime(raw, usegmt=True)
+        if when is not None:
+            return email.utils.format_datetime(when, usegmt=True)
     return email.utils.formatdate(usegmt=True)
 
 
@@ -2997,6 +3017,60 @@ def feed_build_date(posts_list):
         return item_pubdate(posts_list[0])
     return email.utils.formatdate(usegmt=True)
 
+def _frontmatter_of(filepath):
+    """The parsed frontmatter mapping of a content file, or None when it has
+    none or it does not parse - parse_markdown_file() reports those later."""
+    try:
+        with open(filepath, 'r', encoding='utf-8') as f:
+            text = f.read()
+        m = re.match(r'^---\s*\n(.*?)\n---\s*\n', text, re.DOTALL)
+        fm = yaml.safe_load(m.group(1)) if m else None
+    except Exception:
+        return None
+    return fm if isinstance(fm, dict) else None
+
+
+def scan_releases(now=None):
+    """Split content/ by the release gate (see release.py).
+
+    Returns {filename: (slug, release time or None, released)} for every post.
+    An unreadable `published:` stops the build: shipping it would mean
+    guessing whether a post that was meant to wait should go out now."""
+    now = now or release.now_utc()
+    result, errors = {}, []
+    if not os.path.isdir(CONTENT_DIR):
+        return result
+    for filename in sorted(os.listdir(CONTENT_DIR)):
+        if not filename.endswith('.md') or filename in ('index.md', 'changelog.md'):
+            continue
+        fm = _frontmatter_of(os.path.join(CONTENT_DIR, filename)) or {}
+        try:
+            when = release.release_time(fm, where=f"{filename}: published")
+        except release.ReleaseError as exc:
+            errors.append(str(exc))
+            continue
+        released = when is None or when <= now
+        result[filename] = (slug_for(filename, fm), when, released)
+    if errors:
+        raise SystemExit("❌ Unreadable release time(s) - nothing was built:\n   "
+                         + "\n   ".join(errors))
+    return result
+
+
+def _report_withheld(scheduled):
+    if INCLUDE_SCHEDULED:
+        print(f"👀 Scheduled preview: {len(scheduled)} unreleased post(s) "
+              f"included. This build cannot be deployed - run a normal "
+              f"build before shipping.")
+        return
+    if not scheduled:
+        return
+    print(f"⏳ Withheld {len(scheduled)} scheduled post(s):")
+    for slug, when in sorted(scheduled, key=lambda item: item[1]):
+        print(f"   {release.describe(when, SITE_TIMEZONE)}  "
+              f"{slug[:-5] if slug.endswith('.html') else slug}")
+
+
 def build_site():
     # Load HTML layout template from external file
     try:
@@ -3015,6 +3089,17 @@ def build_site():
     if not os.path.exists(CONTENT_DIR):
         os.makedirs(CONTENT_DIR)
 
+    # The release gate runs before anything touches public/, because media
+    # hosting below must already know which posts are held back.
+    releases = scan_releases()
+    scheduled = [(slug, when) for slug, when, released in releases.values()
+                 if not released]
+    WITHHELD_FILES.clear()
+    if not INCLUDE_SCHEDULED:
+        WITHHELD_FILES.update(f for f, (_, _, released) in releases.items()
+                              if not released)
+    _report_withheld(scheduled)
+
     # Images first: copy local images into assets/, self-host paths in the
     # source .md, and generate any missing alt text - all before parsing.
     print("🖼️  Processing images (copy to assets/, optimise, generate alt text)...")
@@ -3028,16 +3113,21 @@ def build_site():
     # Build the set of legal internal link targets BEFORE parsing any post, so
     # the in-memory link-healing pass sees every real slug. Slugs come from
     # frontmatter (falling back to filename), matching how each page is emitted.
+    # Withheld posts are not targets: a link to one from a live post is healed
+    # away in memory (the source keeps it) and reappears on release day.
     valid_slugs = {
         read_slug(os.path.join(CONTENT_DIR, f), f)
         for f in os.listdir(CONTENT_DIR)
         if f.endswith('.md') and f not in ['index.md', 'changelog.md']
+        and f not in WITHHELD_FILES
     }
     print(f"🔍 Registered {len(valid_slugs)} valid markdown targets for context-aware link verification.")
 
     skipped_files = []
     for filename in os.listdir(CONTENT_DIR):
         if filename.endswith('.md') and filename not in ['index.md', 'changelog.md']:
+            if filename in WITHHELD_FILES:
+                continue
             filepath = os.path.join(CONTENT_DIR, filename)
             try:
                 meta, html_body = parse_markdown_file(filepath, valid_slugs=valid_slugs)
@@ -3063,8 +3153,12 @@ def build_site():
 
     posts.sort(key=lambda x: str(x.get('date', '')), reverse=True)
 
-    # Checked once, against every post, before any page is written.
-    validate_comment_moderation(moderation_key(p) for p in posts)
+    # Checked once, against every post, before any page is written. Withheld
+    # posts count as known: moderating a thread ahead of its release is not a
+    # mistyped slug.
+    validate_comment_moderation(
+        [moderation_key(p) for p in posts]
+        + [moderation_key({'slug': slug}) for slug, _ in scheduled])
 
     for idx, meta in enumerate(posts):
         tags_html = "".join([f'<a href="{tag_href(slugify_tag(t))}" class="tag-badge">{tag_emoji_html(t)}{esc(t)}</a>' for t in meta.get('tags', [])])
@@ -3460,6 +3554,21 @@ def build_site():
     # layout, plus text compression and cache headers for the search assets.
     write_file_if_changed(os.path.join(PUBLIC_DIR, ".htaccess"), htaccess_content(_effective_redirects()))
 
+    # --- RELEASE STATE ---
+    # What this build made live and what it held back, for `publish.sh
+    # --release` (upload only when the live set changed) and `release.py
+    # status`. A preview build marks public/ so it cannot be deployed; a normal
+    # build removes the mark quietly, before the sweep would report it.
+    release.write_state([p['slug'] for p in posts],
+                        [] if INCLUDE_SCHEDULED else scheduled,
+                        preview=INCLUDE_SCHEDULED)
+    if INCLUDE_SCHEDULED:
+        write_file_if_changed(release.PREVIEW_MARKER_PATH,
+                              "Built with --scheduled: includes unreleased posts. "
+                              "Run a normal build before deploying.\n")
+    elif os.path.exists(release.PREVIEW_MARKER_PATH):
+        os.remove(release.PREVIEW_MARKER_PATH)
+
     # --- AUTOMATIC CLEANUP OF STALE & REMOVED FILES ---
     # Files that publish.sh will inject into public/ AFTER this build, from each
     # of the static source directories (the engine theme, then the site's own
@@ -3509,4 +3618,9 @@ def build_site():
     print(f"🚀 Compiled {len(posts)} posts cleanly. Manifest files up to date.")
 
 if __name__ == "__main__":
+    args = sys.argv[1:]
+    unknown = [a for a in args if a != '--scheduled']
+    if unknown:
+        raise SystemExit(f"Usage: build_blog.py [--scheduled]  (unknown: {' '.join(unknown)})")
+    INCLUDE_SCHEDULED = '--scheduled' in args
     build_site()

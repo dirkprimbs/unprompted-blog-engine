@@ -20,6 +20,7 @@ from urls import slug_for
 # Prompt text and per-prompt temperature live in prompts.yaml, not in this file.
 # To change what a model is told, edit that file - not this one.
 import prompts
+import release   # parsing and formatting --release times
 
 # --- PIPELINE TUNING ---
 # Draft is treated as an "outline" (route to POLISH_OUTLINE) when at least this
@@ -479,7 +480,7 @@ def _weave_one(polished_body, candidate, voice_guidelines):
         return polished_body
     return woven
 
-def build_frontmatter(title, date, tags, summary, themes, slug):
+def build_frontmatter(title, date, tags, summary, themes, slug, published=None):
     """Construct the YAML frontmatter block. Title/summary/themes are wrapped
     in double quotes per VOICE.md; embedded double quotes are neutralised by
     the generators before they reach here.
@@ -493,12 +494,16 @@ def build_frontmatter(title, date, tags, summary, themes, slug):
     announcement at publish time (see announce.py). Once tooted, the publish
     step replaces this line with the resulting mastodon_host/mastodon_id, so a
     post is never announced twice. Older posts that predate this feature have
-    no 'announce' line and are therefore never auto-tooted."""
+    no 'announce' line and are therefore never auto-tooted.
+
+    'published' (from --release) is the release moment with its offset; the
+    build withholds the post until then and announce.py waits for it too."""
+    published_line = f'published: "{published}"\n' if published else ""
     return f"""---
 title: "{title}"
 slug: "{slug}"
 date: {date}
-tags: {json.dumps(tags)}
+{published_line}tags: {json.dumps(tags)}
 summary: "{summary}"
 themes: "{themes}"
 announce: pending
@@ -546,13 +551,36 @@ def backfill_themes():
 
     print(f"✅ Backfill complete: {updated} updated, {skipped} already had themes or were skipped.")
 
+def _release_from_args(args):
+    """Pull `--release "YYYY-MM-DD HH:MM"` out of the argument list. Returns
+    (remaining args, aware datetime or None). Parsed before any generation, so a
+    mistyped time fails in a second rather than after a polish run."""
+    if "--release" not in args:
+        return args, None
+    i = args.index("--release")
+    if i + 1 >= len(args):
+        print('❌ --release needs a value, e.g. --release "2026-12-04 07:00"')
+        sys.exit(1)
+    from config import SITE_TIMEZONE
+    try:
+        when = release.parse_release_input(args[i + 1], SITE_TIMEZONE)
+    except release.ReleaseError as exc:
+        print(f"❌ {exc}")
+        sys.exit(1)
+    if when <= release.now_utc():
+        print(f"⚠️  --release {args[i + 1]!r} is already past - the post will "
+              f"go live on the next build.")
+    return args[:i] + args[i + 2:], when
+
+
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python3 ingest.py <path_to_draft>")
+    args, release_at = _release_from_args(sys.argv[1:])
+    if not args:
+        print('Usage: python3 ingest.py <path_to_draft> [--release "YYYY-MM-DD HH:MM"]')
         print("       python3 ingest.py --backfill   (add themes to existing posts)")
         sys.exit(1)
 
-    if sys.argv[1] == "--backfill":
+    if args[0] == "--backfill":
         backfill_themes()
         return
 
@@ -561,7 +589,7 @@ def main():
     check_required_keys()
     prompts.validate(REQUIRED_PROMPTS)
 
-    draft_path = sys.argv[1]
+    draft_path = args[0]
 
     with open(draft_path, 'r', encoding='utf-8') as f:
         raw_draft = f.read()
@@ -620,12 +648,21 @@ def main():
     else:
         print("   No tag-overlapping posts to link - skipping backlinks.")
 
-    today = datetime.date.today().strftime("%Y-%m-%d")
+    # A scheduled post is dated by its release day (in the zone it was typed
+    # in), so the page, the filename and the archive order all show the day
+    # readers first see it rather than the day it was ingested.
+    if release_at:
+        today = release_at.strftime("%Y-%m-%d")
+        published = release.format_published(release_at)
+        print(f"⏳ Scheduled for {published}")
+    else:
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        published = None
     output_path = os.path.join(CONTENT_DIR, content_filename(today, title))
 
     # Construct YAML frontmatter safely
     markdown_output = build_frontmatter(title, today, final_tags, summary,
-                                        themes, slug) + f"\n{polished_body}\n"
+                                        themes, slug, published) + f"\n{polished_body}\n"
 
     write_new_post(output_path, slug, markdown_output)
 

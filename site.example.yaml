@@ -31,6 +31,14 @@ site:
   # the right one.
   # language: "de"
 
+  # Optional. The time zone release times are meant in, as an IANA name. Only
+  # scheduled publishing reads it: `./publish.sh --ingest --release "2026-12-04
+  # 07:00"` means 07:00 in this zone, and the build lists withheld posts in it.
+  # Leave it out to use the build machine's own zone. It matters when you and
+  # your audience live in different ones. Frontmatter always records the offset,
+  # so changing this later never moves a post that is already scheduled.
+  # timezone: "Europe/Berlin"
+
   # Canonical base URL. No trailing slash. Every internal link, the sitemap,
   # both feeds, and the announcement toot are built from this, so it must match
   # where the site is really served or links will point at the wrong host.
