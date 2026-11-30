@@ -49,7 +49,9 @@ zines/
 # engine's and is tracked; a file here overrides it for this deployment only -
 # markup the engine has no config key for, without editing the shared template
 # and shipping that edit to every other site. See paths.SITE_TEMPLATE_PATH.
-templates/
+# Anchored: unanchored, it also matched engine/templates/ and silently kept any
+# new theme file out of the repo (player-dock.js was the one that showed it).
+/templates/
 
 # Compiled output
 public/

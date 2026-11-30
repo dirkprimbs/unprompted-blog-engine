@@ -44,6 +44,12 @@ PODCAST_PAGE_NAME = "podcast.html"
 # looking for the writing is looking for articles.
 ARCHIVE_PAGE_NAME = "articles.html"
 
+# podcast.seasons: one contact sheet per season, under /seasons/<n>.html. A
+# season's URL never changes once it exists - the front page shows the newest
+# sheet as well, but links to a season always go here, so they keep working
+# after the next season starts.
+SEASONS_DIR = "seasons"
+
 def post_href(slug):
     """Root-absolute URL path for a post page. `slug` already ends in '.html'."""
     return f"/{POSTS_DIR}/{slug}"
@@ -119,6 +125,11 @@ def podcast_href(page=1):
         return f"/{PODCAST_PAGE_NAME}"
     stem = PODCAST_PAGE_NAME[:-len('.html')]
     return f"/{stem}-{page}.html"
+
+def season_href(number):
+    """Root-absolute URL path of one season's contact sheet."""
+    return f"/{SEASONS_DIR}/{number}.html"
+
 
 def archive_href(page=1):
     """Root-absolute URL path for the written archive / its pagination.

@@ -75,6 +75,23 @@ Further rules:
 - Optional for episodes: `episode_number`, `season`, `episode_type` (`full`,
   `trailer`, `bonus`), `explicit` (true/false), `image` (an `assets/...` path
   to the episode's own artwork).
+- **Read the site's `podcast:` section in `site.yaml` before writing an
+  episode** (see [`podcast-presentation.md`](podcast-presentation.md)):
+  - with `seasons:`, every episode **must** have `season: <number>` and should
+    have `episode_number:`, which orders the frames;
+  - with `year_key:`, the episode needs that key (usually `year:`) as a plain
+    number, e.g. `year: 1932`;
+  - with `fields:`, fill those keys (e.g. `place:`, `photographer:`); they
+    are shown with the episode;
+  - with `stage: true`, the episode's `image:` is shown large next to the
+    text, so **do not repeat it in the body**.
+- **`visual:` for a picture you may not show.** `visual: withheld` when the
+  episode is about a photograph whose rights the show does not hold. Then
+  write **no `image:`** and put no copy of the picture in the post; say in the
+  text where it can be seen, with a link. `visual: stand-in` when `image:` is a
+  picture of your own standing in for the original. Any other value stops the
+  build. **When in doubt about the rights, use `withheld`**: an unprinted
+  frame can be printed later, but a published picture cannot be unpublished.
 
 ## The body
 
@@ -126,7 +143,8 @@ are released in the same build, so their links appear together.
 ```
 
 Errors (❌) must be fixed: unreadable frontmatter, no title, an unreadable
-`published:`, a slug used twice, an episode whose audio file is missing.
+`published:`, a slug used twice, an episode whose audio file is missing, an
+unknown `visual:`, an episode without `season:` on a site with seasons.
 Warnings (⚠️) are the conventions above. Each one is a decision: fix it, or
 know why not. Then `./publish.sh --build` shows whether the post is live or
 withheld (`⏳ Withheld ...`). **Do not deploy** unless you were asked to.

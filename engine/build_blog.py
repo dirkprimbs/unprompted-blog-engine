@@ -23,7 +23,7 @@ from urls import (
     PODCAST_FEED_NAME, PODCAST_PAGE_NAME, ARCHIVE_PAGE_NAME,
     post_href, tag_page_name, tag_href, tag_feed_name, tag_feed_href, home_href,
     audio_href, podcast_feed_href, podcast_href, archive_href,
-    EMBED_DIR, embed_href, oembed_href,
+    EMBED_DIR, embed_href, oembed_href, season_href,
     slugify_tag, slug_for, read_slug, htaccess_content, sitemap_loc,
     LLMS_TXT_NAME, llms_txt_href, markdown_href, markdown_link_url,
 )
@@ -39,12 +39,12 @@ from config import (
     IMAGE_MAX_WIDTH, IMAGE_JPEG_QUALITY, IMAGE_MIN_BYTES,
     PODCAST, PODCAST_ENABLED, REDIRECTS, ARCHIVE_HEADING,
     SITE_LANGUAGE, THEME, HEADER, same_profile_url, TRANSCRIPT_HEADING,
-    LLMS_TXT, SITE_TIMEZONE,
+    LLMS_TXT, SITE_TIMEZONE, VISUAL_MODES,
 )
 from paths import (
     REPO_ROOT, TEMPLATE_PATH, SITE_TEMPLATE_PATH, STATIC_SOURCE_DIRS,
     PUBLIC_DIR, PUBLIC_ASSETS_DIR,
-    PODCAST_ONLY_ASSETS, SITE_STATIC_DIR,
+    PODCAST_ONLY_ASSETS, DOCK_ONLY_ASSETS, SITE_STATIC_DIR,
     CONTENT_DIR, CONTENT_ASSETS_DIR, CONTENT_AUDIO_DIR, PUBLIC_AUDIO_DIR,
     PUBLIC_EMBED_DIR,
     PAGES_DIR,
@@ -505,7 +505,11 @@ def embed_audio(markdown_text, meta):
         # A show whose episodes each have their own artwork - a film poster, a
         # guest portrait - says so with `image:` in the post's frontmatter. It
         # falls back to the show cover, which is what most podcasts want.
-        artwork = str(meta.get('image') or '').strip()
+        # `visual: withheld` means the picture is not shown anywhere - not in
+        # the player, the list, the feed's <itunes:image> or a link card - so
+        # the episode falls back to the show cover everywhere at once.
+        artwork = ('' if episode_visual(meta) == 'withheld'
+                   else str(meta.get('image') or '').strip())
         current = {
             'url': url,
             'bytes': int(size or 0),
@@ -1755,13 +1759,21 @@ def _episode_row_html(post):
         facts.append(_format_bytes(episode['bytes']))
     meta_line = '<span class="sep">|</span>'.join(f'<span>{f}</span>' for f in facts)
 
+    # Both empty unless the site configures them (podcast.fields, a `visual:`
+    # other than photo, podcast.persistent_player), so a row on any other site
+    # is byte-for-byte what it was.
+    visual = episode_visual(post)
+    visual_attr = f' data-visual="{visual}"' if visual != 'photo' else ''
+    fields_html = _fields_inline_html(post, 'episode-fields')
+
     return (
-        '<article class="episode-row">'
+        f'<article class="episode-row"{visual_attr}{_dock_attrs(post)}>'
         f'<div class="episode-date"><span class="d">{day}</span>'
         f'<span class="m">{esc(month)}</span><span class="y">{year}</span></div>'
         f'{art}'
         '<div class="episode-body">'
         f'<h2><a href="{esc(post_href(post["slug"]))}">{esc(post["title"])}</a></h2>'
+        f'{fields_html}'
         f'<p>{esc(post.get("summary", ""))}</p>'
         f'<div class="episode-meta">{meta_line}</div>'
         '</div>'
@@ -1968,6 +1980,376 @@ def build_episode_embeds(episodes):
     print(f"   🔗 {len(episodes)} episode embed(s) for link previews")
 
 
+# --- Podcast presentation: captions, visuals, season sheets, the tray --------
+#
+# All of it is optional and keyed off site.yaml's podcast: section (fields,
+# year_key, seasons, stage, persistent_player) or an episode's own `visual:`. A site
+# that sets none of them gets exactly the markup it got before. Reference:
+# engine/docs/podcast-presentation.md.
+
+def episode_visual(meta):
+    """How an episode's picture is shown: 'photo' (the default), 'withheld'
+    (the picture is not shown anywhere - for a photograph the show may talk
+    about but not reproduce) or 'stand-in' (a picture of the show's own,
+    labelled as not being the original).
+
+    An unknown value stops the build. A misspelt 'withheld' that fell back to
+    'photo' would publish exactly the picture the author said must not be
+    shown, and that is a rights problem rather than a typo."""
+    raw = meta.get('visual')
+    value = 'photo' if raw is None else str(raw).strip().lower()
+    if value not in VISUAL_MODES:
+        raise SystemExit(
+            f"❌ '{meta.get('slug', '?')}': visual must be one of "
+            f"{', '.join(VISUAL_MODES)} (got {raw!r}).")
+    return value
+
+
+def _field_value(meta, key):
+    """One podcast.fields value as display text, '' when absent. Lists join
+    with commas; anything structured (a mapping) is not a caption."""
+    value = meta.get(key)
+    if value is None or isinstance(value, (dict, bool)):
+        return ''
+    if isinstance(value, list):
+        return ', '.join(str(v).strip() for v in value if str(v).strip())
+    return str(value).strip()
+
+
+def _fields_inline_html(meta, css_class):
+    """The configured fields as a row of values, for a frame or a list row.
+    '' when none are configured or the episode has none of them."""
+    fields = (PODCAST or {}).get('fields') or []
+    spans = [f'<span data-field="{esc(key)}">{esc(value)}</span>'
+             for key, _ in fields
+             for value in [_field_value(meta, key)] if value]
+    return f'<span class="{css_class}">{"".join(spans)}</span>' if spans else ''
+
+
+def _fields_list_html(meta):
+    """The configured fields with their labels, for the episode page."""
+    fields = (PODCAST or {}).get('fields') or []
+    rows = [f'<div data-field="{esc(key)}"><dt>{esc(label)}</dt>'
+            f'<dd>{esc(value)}</dd></div>'
+            for key, label in fields
+            for value in [_field_value(meta, key)] if value]
+    return f'<dl class="episode-fields">{"".join(rows)}</dl>' if rows else ''
+
+
+def _dock_attrs(post):
+    """data- attributes that let the persistent player (player-dock.js) play an
+    episode straight from a list, without opening its page. Emitted only when
+    podcast.persistent_player is on, so no other site's markup changes."""
+    if not (PODCAST and PODCAST.get('persistent_player')):
+        return ''
+    episode = post['episode']
+    cover = _episode_artwork(episode) or PODCAST.get('cover', '')
+    return (f' data-dock-src="{esc(episode["url"])}"'
+            f' data-dock-title="{esc(post["title"])}"'
+            f' data-dock-href="{esc(post_href(post["slug"]))}"'
+            f' data-dock-cover="{esc(cover)}"'
+            f' data-dock-duration="{esc(audio.format_duration(episode.get("seconds")) or "")}"')
+
+
+def _running_time(seconds):
+    """A season's total length as '4h 45m', or '45m' under an hour."""
+    minutes = int(round((seconds or 0) / 60))
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+
+
+def _episode_year(post):
+    """podcast.year_key's value as a whole year, or None. Accepts 1840 and
+    '1840'; anything else ('c. 1840', '1840s') is not a year to print."""
+    key = (PODCAST or {}).get('year_key')
+    if not key:
+        return None
+    value = post.get(key)
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value or '').strip()
+    return int(text) if re.fullmatch(r'-?\d{1,4}', text) else None
+
+
+def _episode_sort_key(post):
+    """Order within a season: episode_number when the episode has one, then
+    release date, so a season reads first frame to last."""
+    raw = post.get('episode_number', post.get('episode_no'))
+    try:
+        number = int(raw)
+    except (TypeError, ValueError):
+        number = float('inf')
+    return (number, str(post.get('published') or post.get('date') or ''))
+
+
+def _season_number(post):
+    """The episode's `season:` as an int. Required once podcast.seasons is on:
+    an episode with no season would otherwise vanish from every sheet."""
+    raw = post.get('season')
+    try:
+        number = int(raw)
+    except (TypeError, ValueError):
+        number = None
+    if number is None or number < 1 or isinstance(raw, bool):
+        raise SystemExit(
+            f"❌ '{post.get('slug', '?')}': podcast.seasons is on, so every "
+            f"episode needs a season number (season: 1); got {raw!r}.")
+    return number
+
+
+def _frame_picture_html(post, lazy=True):
+    """The picture area of a frame: the episode's artwork, the show cover when
+    it has none, or an unprinted frame when its picture is withheld."""
+    visual = episode_visual(post)
+    labels = PODCAST['visual_labels']
+    if visual == 'withheld':
+        year = _episode_year(post)
+        return ('<span class="frame-picture frame-blank">'
+                + (f'<span class="frame-blank-year">{year}</span>' if year is not None else '')
+                + f'<span class="frame-blank-label">{esc(labels["withheld"])}</span>'
+                '</span>')
+    src = _episode_artwork(post.get('episode')) or PODCAST.get('cover', '')
+    note = (f'<span class="frame-note">{esc(labels["stand-in"])}</span>'
+            if visual == 'stand-in' else '')
+    loading = ' loading="lazy"' if lazy else ''
+    return (f'<span class="frame-picture"><img src="{esc(src)}" alt=""'
+            f'{loading} decoding="async">{note}</span>')
+
+
+def _episode_no(post):
+    raw = post.get('episode_number', post.get('episode_no'))
+    return str(raw).strip() if raw not in (None, '') else ''
+
+
+def _frame_html(post, number, current=False):
+    """One released episode as a frame on a contact sheet. `current` marks the
+    frame of the page it is shown on (podcast.stage)."""
+    visual = episode_visual(post)
+    episode_no = _episode_no(post)
+    duration = audio.format_duration(post['episode'].get('seconds')) or ''
+    current_cls = ' is-current' if current else ''
+    current_attr = ' aria-current="page"' if current else ''
+    return (
+        f'<li class="frame{current_cls}" '
+        f'data-visual="{visual}"{_dock_attrs(post)}>'
+        f'<a class="frame-link" href="{esc(post_href(post["slug"]))}"{current_attr}>'
+        f'{_frame_picture_html(post)}'
+        f'<span class="frame-number">{number:02d}</span>'
+        + (f'<span class="frame-episode">{esc(episode_no)}</span>' if episode_no else '')
+        + (f'<span class="frame-duration">{esc(duration)}</span>' if duration else '')
+        + f'<span class="frame-title">{esc(post["title"])}</span>'
+        f'{_fields_inline_html(post, "frame-fields")}'
+        '</a>'
+        '</li>'
+    )
+
+
+def _unexposed_frame_html(number):
+    """A frame for an episode not released yet. It carries nothing but its
+    number: what is scheduled stays unpublished until its release time."""
+    return (f'<li class="frame frame-unexposed" aria-hidden="true">'
+            f'<span class="frame-picture"></span>'
+            f'<span class="frame-number">{number:02d}</span></li>')
+
+
+def _season_sheet_html(number, posts, current=None):
+    """A season as a contact sheet: its released episodes in order, then blank
+    frames up to podcast.seasons.size, with the season's numbers on top.
+    `current` is the slug of the episode whose frame is marked."""
+    cfg = PODCAST['seasons']
+    size = max(cfg['size'], len(posts))
+    frames = ''.join(_frame_html(p, i + 1, current=p['slug'] == current)
+                     for i, p in enumerate(posts))
+    frames += ''.join(_unexposed_frame_html(i + 1)
+                      for i in range(len(posts), size))
+    stats = [('Episodes', f"{len(posts)} / {cfg['size']}"),
+             ('Running time', _running_time(
+                 sum((p['episode'].get('seconds') or 0) for p in posts)))]
+    years = [y for y in (_episode_year(p) for p in posts) if y is not None]
+    if years:   # podcast.year_key
+        span = (f"{min(years)} - {max(years)}" if min(years) != max(years)
+                else str(years[0]))
+        stats.append(('Span', span))
+    stats_html = ''.join(f'<div><dt>{esc(k)}</dt><dd>{esc(v)}</dd></div>'
+                         for k, v in stats)
+    return (
+        f'<section class="contact-sheet" data-season="{number}">'
+        '<div class="sheet-head">'
+        f'<h2><a href="{esc(season_href(number))}">'
+        f'{esc(cfg["label"])} {number}</a></h2>'
+        f'<dl class="sheet-stats">{stats_html}</dl>'
+        '</div>'
+        f'<ol class="sheet-frames">{frames}</ol>'
+        '</section>'
+    )
+
+
+def _season_nav_html(numbers, current=None):
+    """Every season, as links; the one being shown is marked, not linked."""
+    if len(numbers) < 2:
+        return ''
+    label = PODCAST['seasons']['label']
+    items = ''.join(
+        f'<li><span aria-current="page">{esc(label)} {n}</span></li>' if n == current
+        else f'<li><a href="{esc(season_href(n))}">{esc(label)} {n}</a></li>'
+        for n in numbers)
+    return f'<nav class="season-nav" aria-label="{esc(label)}s"><ol>{items}</ol></nav>'
+
+
+def _seasons_of(episodes):
+    """{season number: its episodes in frame order}, oldest season first."""
+    seasons = {}
+    for post in episodes:
+        seasons.setdefault(_season_number(post), []).append(post)
+    return {n: sorted(seasons[n], key=_episode_sort_key) for n in sorted(seasons)}
+
+
+def _season_markdown(heading, posts, previous, following, intro=()):
+    lines = [f"# {_one_line(heading)}", ""] + list(intro)
+    lines += [_post_list_item(p) for p in posts] or ["Nothing here yet."]
+    return _md_nav(previous, following) + "\n".join(lines) + "\n"
+
+
+def _stage_kicker_html(post, tags_html=''):
+    """The line above an episode's title on the tray: number, date, tags."""
+    parts = []
+    if _episode_no(post):
+        parts.append(f'<span class="stage-episode">{esc(_episode_no(post))}</span>')
+    parts.append(f'<span class="stage-date">{esc(str(post.get("date", "")))}</span>')
+    if tags_html:
+        parts.append(f'<span class="stage-tags">{tags_html}</span>')
+    return f'<p class="stage-kicker">{"".join(parts)}</p>'
+
+
+def _stage_lead_html(post):
+    """The story's opening paragraph, for the tray on the list page: the
+    first paragraph of the body that is text rather than a picture or a
+    player. Plain text, so no link or markup of the body is duplicated."""
+    for match in re.finditer(r'<p>(.*?)</p>', post.get('html_body', ''), re.DOTALL):
+        inner = match.group(1)
+        if '<img' in inner or '<audio' in inner:
+            continue
+        text = plain_text(inner).strip()
+        if len(text) > 80:
+            return f'<p class="stage-lead">{esc(text)}</p>'
+    return ''
+
+
+def episode_stage_html(post, body_html=None, tags_html=''):
+    """podcast.stage: an episode as an inspection tray - its picture (or the
+    unprinted frame of a withheld one) and its captions on the left, its story
+    on the right.
+
+    With `body_html` this is the episode page itself: title as <h1>, then the
+    whole body, player included. Without it, the newest-episode tray on the
+    list page: the title links to the page, then the summary, a Listen control
+    and a link to the full story. The Listen control is a link to the episode
+    page, so it works with no script at all; with podcast.persistent_player the
+    dock turns it into a play button (data-dock-play)."""
+    visual = episode_visual(post)
+    href = esc(post_href(post['slug']))
+    plate = (f'<div class="stage-plate">{_frame_picture_html(post, lazy=False)}'
+             f'{_fields_list_html(post)}</div>')
+    if body_html is not None:
+        dossier = (f'{_stage_kicker_html(post, tags_html)}'
+                   f'<h1>{esc(post["title"])}</h1>'
+                   + (f'<p class="stage-summary">{esc(post["summary"])}</p>'
+                      if post.get('summary') else '')
+                   + f'<div class="article-content">{body_html}</div>')
+    else:
+        duration = audio.format_duration(post['episode'].get('seconds'))
+        dock = _dock_attrs(post)
+        dossier = (f'{_stage_kicker_html(post)}'
+                   f'<h2><a href="{href}">{esc(post["title"])}</a></h2>'
+                   + (f'<p class="stage-summary">{esc(post["summary"])}</p>'
+                      if post.get('summary') else '')
+                   + _stage_lead_html(post)
+                   + '<p class="stage-actions">'
+                   f'<a class="stage-listen" href="{href}"'
+                   f'{" data-dock-play" if dock else ""}{dock}>Listen'
+                   + (f' <span class="stage-duration">{esc(duration)}</span>' if duration else '')
+                   + f'</a><a class="stage-more" href="{href}">Read the story</a></p>')
+    return (f'<article class="episode-stage" data-visual="{visual}">'
+            f'{plate}<div class="stage-dossier">{dossier}</div></article>')
+
+
+def build_season_pages(base_template, episodes, hero, alt_feed, sitemap_urls,
+                       empty):
+    """podcast.seasons: the episode list as contact sheets.
+
+    The list page (/podcast.html, or '/' on a podcast-first site) shows the
+    show header and the newest season's sheet; every season also has its own
+    page at /seasons/<n>.html, which is the URL that keeps meaning that season
+    after the next one starts. Replaces the paginated list: a sheet is the page.
+    """
+    cfg = PODCAST
+    seasons = _seasons_of(episodes)
+    numbers = list(seasons)
+    label = cfg['seasons']['label']
+    at_home = podcast_is_home()
+    list_href = home_href() if at_home else podcast_href()
+
+    def _write(href, title, main, md):
+        filename = href.lstrip('/')
+        page = safe_render(base_template, {
+            "%PAGE_TITLE%": title,
+            "%META_DESCRIPTION%": esc(cfg['description'])[:300],
+            "%OG_TYPE%": "website",
+            "%PAGE_SLUG%": filename,
+            "%ALT_FEED_LINK%": alt_feed,
+            "%STRUCTURED_DATA%": "",
+            "%MAIN_CONTENT%": main,
+        })
+        os.makedirs(os.path.dirname(os.path.join(PUBLIC_DIR, filename)), exist_ok=True)
+        write_file_if_changed(os.path.join(PUBLIC_DIR, filename), page)
+        if LLMS_TXT and not _claimed_by_page(filename):
+            _write_markdown_copy(href, md)
+        if href != '/':
+            sitemap_urls.append(f"{SITE_URL}{href}")
+
+    newest = numbers[-1] if numbers else None
+    # With podcast.stage the list page opens with the newest released episode
+    # on the tray (episodes arrive newest first), and its frame is marked.
+    featured = episodes[0] if (cfg.get('stage') and episodes) else None
+    tray = episode_stage_html(featured) if featured else ''
+    sheet = (_season_sheet_html(newest, seasons[newest],
+                                current=featured['slug'] if featured else None)
+             if newest is not None else empty)
+    intro = [_sentence(cfg['subtitle'] or cfg['description']), "",
+             f"- Podcast feed: {SITE_URL}{podcast_feed_href()}"]
+    intro += [f"- {_directory_label(name)}: {url}" for name, url in cfg['links'].items()]
+    intro += [f"- {label} {n}: {markdown_link_url(SITE_URL + season_href(n))}"
+              for n in numbers]
+    intro += ["", f"## {label} {newest}" if newest is not None else "## Episodes", ""]
+    _write(list_href,
+           esc(cfg['title']) if at_home else f"{esc(cfg['title'])} — {esc(SITE_NAME)}",
+           ('<div class="article-content page-content podcast-seasons">'
+            + (f'{sheet}{_season_nav_html(numbers, newest)}{tray}{hero}'
+               if cfg['seasons']['position'] == 'top' else
+               f'{hero}{tray}{sheet}{_season_nav_html(numbers, newest)}')
+            + '</div>'),
+           _season_markdown(cfg['title'], seasons.get(newest, []), None, None, intro))
+
+    for i, n in enumerate(numbers):
+        previous = (f"{label} {numbers[i - 1]}", season_href(numbers[i - 1])) if i else None
+        following = ((f"{label} {numbers[i + 1]}", season_href(numbers[i + 1]))
+                     if i + 1 < len(numbers) else None)
+        head = (f'<div class="podcast-pagehead">'
+                f'<p class="podcast-eyebrow"><a href="{esc(list_href)}">'
+                f'{esc(cfg["title"])}</a></p>'
+                f'<h1>{esc(label)} {n}</h1></div>')
+        _write(season_href(n),
+               f"{esc(label)} {n} — {esc(cfg['title'])}",
+               ('<div class="article-content page-content podcast-seasons">'
+                f'{head}{_season_sheet_html(n, seasons[n])}'
+                f'{_season_nav_html(numbers, n)}</div>'),
+               _season_markdown(f"{cfg['title']}: {label} {n}", seasons[n],
+                                previous, following))
+    print(f"   🎞️  {len(numbers)} season sheet(s)")
+
+
 def build_podcast_page(base_template, episodes, sitemap_urls):
     """Write public/podcast.html: the show header, the subscribe options, and
     every episode.
@@ -2024,6 +2406,10 @@ def build_podcast_page(base_template, episodes, sitemap_urls):
     alt_feed = (f'<link rel="alternate" type="application/rss+xml" '
                 f'title="{esc(cfg["title"])} podcast feed" '
                 f'href="{SITE_URL}{podcast_feed_href()}" />')
+    if cfg['seasons']:
+        build_season_pages(base_template, episodes, hero, alt_feed,
+                           sitemap_urls, empty)
+        return
     for page_idx in range(total_pages):
         page_num = page_idx + 1
         chunk = episodes[page_idx * PAGE_SIZE:(page_idx + 1) * PAGE_SIZE]
@@ -2179,7 +2565,7 @@ def render_standalone_pages(base_template, sitemap_urls):
 # Theme files the template links by name. Their URLs carry a version query so
 # they can be cached for a year and still update the moment they change.
 _VERSIONED_ASSETS = ('style.css', 'fonts.css', 'search.js', 'comments.js',
-                     'podcast.js', 'dompurify.min.js')
+                     'podcast.js', 'dompurify.min.js', 'player-dock.js')
 
 _ASSET_VERSION = None
 
@@ -2391,7 +2777,48 @@ def _theme_overrides_html():
         # in an iframe and always gets the brand colour itself.
         f'--brand:{THEME["accent"]};--brand-fg:{THEME["accent_fg"]};}}'
         '</style>'
+        + _site_stylesheet_html()
     )
+
+
+def _site_file_version(href):
+    """A content hash for one of the site's own files (theme.stylesheet,
+    theme.script), used as its ?v= like _asset_version() is for the theme's.
+
+    The file has to exist: a stylesheet that site.yaml names and the build
+    cannot find is a site that looks wrong in production while looking fine in
+    the config, so it stops the build instead."""
+    served = None
+    for directory in STATIC_SOURCE_DIRS:
+        candidate = os.path.join(directory, href.lstrip('/'))
+        if os.path.isfile(candidate):
+            served = candidate
+    if not served:
+        raise SystemExit(
+            f"❌ site.yaml names {href}, but no such file is in public_static/.")
+    with open(served, 'rb') as fh:
+        return hashlib.sha256(fh.read()).hexdigest()[:8]
+
+
+def _site_stylesheet_html():
+    """theme.stylesheet as a <link>, after the engine's style.css and the brand
+    colour, so it adds to the theme rather than replacing it. '' when unset."""
+    if not (THEME and THEME['stylesheet']):
+        return ''
+    href = THEME['stylesheet']
+    return (f'<link rel="stylesheet" '
+            f'href="{esc(href)}?v={_site_file_version(href)}">')
+
+
+def _site_script_html():
+    """theme.script as a deferred <script>, or '' when unset. Emitted with the
+    head's overrides on site pages only - never in an embed player, which runs
+    inside somebody else's page."""
+    if not (THEME and THEME['script']):
+        return ''
+    href = THEME['script']
+    return (f'<script src="{esc(href)}?v={_site_file_version(href)}" '
+            f'defer></script>')
 
 
 def _site_branding_html():
@@ -2684,7 +3111,8 @@ def safe_render(template, mappings):
     # element by element, since these are the one place author text becomes
     # markup rather than an attribute value.
     mappings.setdefault("%SITE_LANG%", esc(SITE_LANGUAGE))
-    mappings.setdefault("%THEME_OVERRIDES%", _theme_overrides_html())
+    mappings.setdefault("%THEME_OVERRIDES%",
+                        _theme_overrides_html() + _site_script_html())
     mappings.setdefault("%HEADER_NAV%", _header_nav_html())
     mappings.setdefault("%FOOTER_LINKS%", _footer_links_html())
     mappings.setdefault("%SUBSCRIBE_ITEM%", _subscribe_item_html())
@@ -2715,8 +3143,12 @@ def safe_render(template, mappings):
     # not scoped to pages that carry a player. A site with no podcast still
     # never fetches it.
     if "%PODCAST_SCRIPT%" not in mappings:
+        # podcast.persistent_player adds the dock, loaded first: podcast.js
+        # looks for it when it starts and hands playback over to it.
         mappings["%PODCAST_SCRIPT%"] = (
-            f'<script src="/podcast.js?v={_asset_version()}" defer></script>'
+            (f'<script src="/player-dock.js?v={_asset_version()}" defer></script>\n    '
+             if PODCAST.get('persistent_player') else '')
+            + f'<script src="/podcast.js?v={_asset_version()}" defer></script>'
             if PODCAST_ENABLED else ''
         )
     # Only posts with an image of their own emit og:image/twitter:image tags.
@@ -3035,7 +3467,9 @@ def scan_releases(now=None):
 
     Returns {filename: (slug, release time or None, released)} for every post.
     An unreadable `published:` stops the build: shipping it would mean
-    guessing whether a post that was meant to wait should go out now."""
+    guessing whether a post that was meant to wait should go out now. So does
+    a scheduled episode that would fail on its release day (see
+    _scheduled_episode_problems)."""
     now = now or release.now_utc()
     result, errors = {}, []
     if not os.path.isdir(CONTENT_DIR):
@@ -3051,10 +3485,44 @@ def scan_releases(now=None):
             continue
         released = when is None or when <= now
         result[filename] = (slug_for(filename, fm), when, released)
+        if not released:
+            errors.extend(_scheduled_episode_problems(filename, fm))
     if errors:
-        raise SystemExit("❌ Unreadable release time(s) - nothing was built:\n   "
+        raise SystemExit("❌ Problem(s) with release times or scheduled posts - "
+                         "nothing was built:\n   "
                          + "\n   ".join(errors))
     return result
+
+
+def _scheduled_episode_problems(filename, fm):
+    """What would stop the build on release day, found now.
+
+    A withheld post is never rendered, so a misspelt `visual:` or, on a site
+    with podcast.seasons, an episode without `season:` would only fail the
+    build that publishes it - the timer's, at release time, with nobody
+    watching. Released posts are checked by the render itself. Both checks
+    need a key a site sets on purpose, so no other site is affected."""
+    problems = []
+    visual = fm.get('visual')
+    if visual is not None and str(visual).strip().lower() not in VISUAL_MODES:
+        problems.append(f"{filename}: visual must be one of "
+                        f"{', '.join(VISUAL_MODES)} (got {visual!r})")
+    if (PODCAST_ENABLED and PODCAST.get('seasons') and fm.get('podcast') is not False
+            and _links_audio(os.path.join(CONTENT_DIR, filename))):
+        raw = fm.get('season')
+        if isinstance(raw, bool) or not str(raw or '').strip().isdigit() or int(raw) < 1:
+            problems.append(f"{filename}: podcast.seasons is on, so this episode "
+                            f"needs season: <number> (got {raw!r})")
+    return problems
+
+
+def _links_audio(filepath):
+    """True when the post's body has a standalone audio link: an episode."""
+    with open(filepath, encoding='utf-8') as fh:
+        text = fh.read()
+    match = re.match(r'^---\s*\n.*?\n---\s*\n(.*)', text, re.DOTALL)
+    body = match.group(1) if match else text
+    return any(audio.is_audio(src) for src in map(_standalone_link, body.split('\n')) if src)
 
 
 def _report_withheld(scheduled):
@@ -3160,6 +3628,13 @@ def build_site():
         [moderation_key(p) for p in posts]
         + [moderation_key({'slug': slug}) for slug, _ in scheduled])
 
+    # podcast.stage: each episode page carries its season's sheet, so the
+    # seasons are worked out once, from the same list the list page uses.
+    stage_on = bool(PODCAST_ENABLED and PODCAST.get('stage'))
+    stage_seasons = (_seasons_of([p for p in posts if p.get('episode')
+                                  and p.get('podcast') is not False])
+                     if stage_on and PODCAST.get('seasons') else {})
+
     for idx, meta in enumerate(posts):
         tags_html = "".join([f'<a href="{tag_href(slugify_tag(t))}" class="tag-badge">{tag_emoji_html(t)}{esc(t)}</a>' for t in meta.get('tags', [])])
 
@@ -3194,12 +3669,31 @@ def build_site():
             """
 
         comments_html = build_comments_block(meta)
+        # podcast.fields, labelled, under the byline of an episode. '' on every
+        # other page and site, so the line below renders as it always did.
+        fields_html = (_fields_list_html(meta)
+                       if PODCAST_ENABLED and meta.get('episode') else '')
 
-        article_html = f"""
+        on_stage = stage_on and meta.get('episode') and meta.get('podcast') is not False
+        if on_stage:
+            season = (stage_seasons.get(_season_number(meta))
+                      if stage_seasons else None)
+            stage_html = episode_stage_html(
+                meta, _collapse_transcript(_externalize_links(meta['html_body'])),
+                tags_html)
+            sheet_html = (_season_sheet_html(_season_number(meta), season,
+                                             current=meta['slug'])
+                          if season else '')
+            if PODCAST['seasons'] and PODCAST['seasons']['position'] == 'top':
+                article_html = sheet_html + stage_html + nav_html + comments_html
+            else:
+                article_html = stage_html + sheet_html + nav_html + comments_html
+        else:
+            article_html = f"""
             <h1>{esc(meta['title'])}</h1>
             <div class="meta">
                 <span>{meta['date']}</span> • <span>{meta['reading_time']} min read</span> • <span>{tags_html}</span>
-            </div>
+            </div>{fields_html}
             <div class="article-content">
                 {_collapse_transcript(_externalize_links(meta['html_body']))}
             </div>
@@ -3591,6 +4085,9 @@ def build_site():
                 # in for the same site; the two have to agree or the sweep would
                 # delete them on every build and the copy restore them, silently.
                 if not PODCAST_ENABLED and rel_path.split(os.sep)[0] in PODCAST_ONLY_ASSETS:
+                    continue
+                if (not (PODCAST_ENABLED and PODCAST.get('persistent_player'))
+                        and rel_path.split(os.sep)[0] in DOCK_ONLY_ASSETS):
                     continue
                 static_targets.add(os.path.abspath(os.path.join(PUBLIC_DIR, rel_path)))
 

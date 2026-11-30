@@ -283,6 +283,10 @@ compile_site() {
         if ! python3 -c "import sys; sys.path.insert(0, 'engine'); import config; sys.exit(0 if config.PODCAST_ENABLED else 1)" >/dev/null 2>&1; then
             rm -rf public/subscribe-button public/podcast.js
         fi
+        # The persistent player, likewise, only for a site that turns it on.
+        if ! python3 -c "import sys; sys.path.insert(0, 'engine'); import config; sys.exit(0 if config.PODCAST_ENABLED and config.PODCAST['persistent_player'] else 1)" >/dev/null 2>&1; then
+            rm -f public/player-dock.js
+        fi
     fi
     if [ -d "public_static" ]; then
         echo "📁 Injecting site static assets..."

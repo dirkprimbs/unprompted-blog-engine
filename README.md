@@ -196,6 +196,17 @@ The subscribe button is Podlove's, vendored into the theme by
 It is what turns a feed URL into one tap in whichever podcast app someone
 actually uses.
 
+**More than a list.** Optional `podcast:` settings turn the episode list into
+one contact sheet per season, with blank frames for episodes not released yet
+(`seasons`); show chosen frontmatter keys with each episode
+(`fields`); lay episode pages out as an inspection tray, picture beside story
+(`stage`); and keep an episode playing while the listener browses the site
+(`persistent_player`). `visual: withheld` in an episode's frontmatter keeps its
+picture off every surface, for a photograph the show may discuss but not
+reproduce. A site's own stylesheet and script (`theme.stylesheet`,
+`theme.script`) load after the engine's. All of it is off unless configured:
+[`engine/docs/podcast-presentation.md`](engine/docs/podcast-presentation.md).
+
 ## Scheduling releases
 
 A post with a `published:` time in the future is left out of the build until that time: no page, no feed entry, no audio in `public/`, no announcement. Everything else is live as always, so a site that never schedules anything builds exactly as before.

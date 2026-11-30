@@ -714,7 +714,116 @@ def _podcast():
         # happens to have a podcast.
         'homepage': str(raw.get('homepage', False)).strip().lower()
                     in ('true', 'yes', '1', 'on'),
+        # The four presentation keys below are all optional and all off when
+        # absent, so every podcast: section written before them builds exactly
+        # as it did. See engine/docs/podcast-presentation.md.
+        'seasons': _podcast_seasons(raw.get('seasons')),
+        # The frontmatter key holding an episode's year (e.g. the year the
+        # photograph was taken): printed on a withheld episode's blank frame
+        # and summed up as the span of a season. Empty means none.
+        'year_key': _podcast_year_key(raw.get('year_key')),
+        'fields': _podcast_fields(raw.get('fields')),
+        'visual_labels': _podcast_visual_labels(raw.get('visual_labels')),
+        'persistent_player': _bool_setting(raw.get('persistent_player'),
+                                           'podcast.persistent_player'),
+        # Episode pages as an inspection tray: the episode's picture and
+        # captions beside its story, the season's sheet underneath; the list
+        # page opens with the newest episode on the tray.
+        'stage': _bool_setting(raw.get('stage'), 'podcast.stage'),
     }
+
+
+def _bool_setting(value, where):
+    """A real YAML boolean, or absent (False). The strings 'true'/'false' are
+    refused rather than guessed at: a quoted "false" is truthy in Python, and a
+    switch that silently turns on is worse than a build that names the line."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        _fail(f"❌ '{SITE_CONFIG_PATH}': {where} must be true or false "
+              f"(got {value!r}).")
+    return value
+
+
+def _podcast_seasons(raw):
+    """podcast.seasons: the episode list as one contact sheet per season.
+
+    {size: 10, label: "Season", position: top}. `size` is how many frames a sheet has: the
+    released episodes of the season fill the first ones and the rest are drawn
+    blank, so a season that is still being released looks like one."""
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        raw = {}
+    if not isinstance(raw, dict):
+        _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.seasons must be a mapping "
+              f"such as {{size: 10}} (got {type(raw).__name__}).")
+    size = raw.get('size', 10)
+    if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= 100:
+        _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.seasons.size must be a whole "
+              f"number from 1 to 100 (got {size!r}).")
+    label = str(raw.get('label') or 'Season').strip()
+    # Where the sheet sits on the list page and, with podcast.stage, on an
+    # episode page: under the rest (bottom, the default) or first (top).
+    position = str(raw.get('position') or 'bottom').strip().lower()
+    if position not in ('top', 'bottom'):
+        _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.seasons.position must be "
+              f"'top' or 'bottom' (got {position!r}).")
+    return {'size': size, 'label': label, 'position': position}
+
+
+def _podcast_year_key(raw):
+    if raw is None:
+        return ''
+    key = str(raw).strip()
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', key):
+        _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.year_key must be a frontmatter "
+              f"key such as year (got {raw!r}).")
+    return key
+
+
+def _podcast_fields(raw):
+    """podcast.fields: frontmatter keys shown with each episode - on its frame
+    or row in the list, and labelled on the episode page.
+
+    A list of keys ([year, place]) labels each with its key, title-cased; a
+    mapping ({year: "Year", photographer: "Photographer"}) names the labels.
+    Order is kept: it is the order the reader sees them in."""
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        pairs = [(item, str(item).replace('_', ' ').title()) for item in raw]
+    elif isinstance(raw, dict):
+        pairs = list(raw.items())
+    else:
+        _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.fields must be a list of "
+              f"frontmatter keys or a mapping of key to label "
+              f"(got {type(raw).__name__}).")
+    fields = []
+    for key, label in pairs:
+        key = str(key).strip()
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*', key):
+            _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.fields: {key!r} is not a "
+                  f"frontmatter key.")
+        fields.append((key, str(label).strip()))
+    return fields
+
+
+# What a frame says when the episode's own picture is not shown (`visual:` in
+# the frontmatter). English defaults; a site in another language, or one with
+# its own voice, sets podcast.visual_labels.
+VISUAL_MODES = ('photo', 'withheld', 'stand-in')
+
+
+def _podcast_visual_labels(raw):
+    labels = {'withheld': 'Not shown', 'stand-in': 'Stand-in'}
+    if raw is None:
+        return labels
+    if not isinstance(raw, dict) or set(raw) - set(labels):
+        _fail(f"❌ '{SITE_CONFIG_PATH}': podcast.visual_labels takes "
+              f"'withheld' and 'stand-in' (got {raw!r}).")
+    labels.update({k: str(v).strip() for k, v in raw.items()})
+    return labels
 
 
 PODCAST = _podcast()
@@ -916,12 +1025,29 @@ def _theme():
         _fail(f"❌ '{SITE_CONFIG_PATH}': theme.masthead must be 'plain' or "
               f"'accent' (got {masthead!r}).")
 
+    def _site_file(key, suffix):
+        # A file of the site's own, served from public_static/, loaded after the
+        # engine's theme so it can add to it without replacing it. Replacing
+        # the theme's style.css outright is still possible - a same-named file
+        # in public_static/ shadows it - but then every future engine change to
+        # the stylesheet is lost on this site, silently.
+        value = str(raw.get(key) or '').strip()
+        if not value:
+            return ''
+        if not (value.startswith('/') and value.endswith(suffix)) or '..' in value:
+            _fail(f"❌ '{SITE_CONFIG_PATH}': theme.{key} must be a root-absolute "
+                  f"path to a {suffix} file in public_static/, e.g. "
+                  f"'/site{suffix}' (got {value!r}).")
+        return value
+
     return {
         'accent': accent,
         'accent_fg': contrasting_ink(accent),
         'accent_dark': accent_dark,
         'accent_dark_fg': contrasting_ink(accent_dark),
         'masthead': masthead,
+        'stylesheet': _site_file('stylesheet', '.css'),
+        'script': _site_file('script', '.js'),
     }
 
 

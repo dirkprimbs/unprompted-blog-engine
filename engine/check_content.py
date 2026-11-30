@@ -35,7 +35,7 @@ import yaml
 import audio
 import release
 from build_blog import _standalone_link, IMG_RE
-from config import SITE_TIMEZONE
+from config import SITE_TIMEZONE, PODCAST, VISUAL_MODES
 from paths import CONTENT_DIR, CONTENT_AUDIO_DIR, DEPLOYED_STATE_PATH
 from urls import slug_for
 
@@ -97,6 +97,8 @@ def check(paths_named=()):
     # Errors that apply to every post, old or new.
     by_slug = {}
     released = {}
+    episodes = set()
+    seasons_cfg = (PODCAST or {}).get('seasons')
     for filename, (fm, raw, body) in posts.items():
         by_slug.setdefault(slug_for(filename, fm), []).append(filename)
         if not str(fm.get('title') or '').strip():
@@ -116,6 +118,18 @@ def check(paths_named=()):
                     else os.path.abspath(os.path.join(CONTENT_DIR, src)))
             if not os.path.exists(disk):
                 errors.append((filename, f"episode audio not found: {src}"))
+            episodes.add(filename)
+        # Checked on scheduled posts too: a build skips those, so a typo here
+        # would otherwise surface only in the timer's run on release morning.
+        visual = fm.get('visual')
+        if visual is not None and str(visual).strip().lower() not in VISUAL_MODES:
+            errors.append((filename, f"visual must be one of {', '.join(VISUAL_MODES)} "
+                                     f"(got {visual!r})"))
+        if (seasons_cfg and filename in episodes and fm.get('podcast') is not False):
+            raw = fm.get('season')
+            if isinstance(raw, bool) or not str(raw or '').strip().isdigit() or int(raw) < 1:
+                errors.append((filename, f"podcast.seasons is on, so an episode needs "
+                                         f"season: <number> (got {raw!r})"))
     for slug, owners in by_slug.items():
         if len(owners) > 1:
             errors.append((owners[0], f"slug '{slug[:-5]}' is also used by "
@@ -138,6 +152,20 @@ def check(paths_named=()):
         return deployed is not None and slug_for(filename, fm) not in deployed
 
     new_posts = [f for f, (fm, _, _) in posts.items() if is_new(f, fm)]
+
+    # A season with more episodes than a sheet has frames: the sheet grows to
+    # fit, but that is rarely what was planned.
+    if seasons_cfg:
+        per_season = {}
+        for filename in episodes:
+            raw = posts[filename][0].get('season')
+            if str(raw or '').strip().isdigit():
+                per_season.setdefault(int(raw), []).append(filename)
+        for number, members in sorted(per_season.items()):
+            if len(members) > seasons_cfg['size']:
+                warnings.append((sorted(members)[-1],
+                                 f"season {number} has {len(members)} episodes, more "
+                                 f"than podcast.seasons.size ({seasons_cfg['size']})"))
     for filename in new_posts:
         fm, raw, body = posts[filename]
         when, out = released[filename]
@@ -169,6 +197,10 @@ def check(paths_named=()):
                 warn(f"tag '{tag}' looks like the existing tag '{twin}'")
             else:
                 warn(f"tag '{tag}' is new - no other post uses it")
+        year_key = (PODCAST or {}).get('year_key')
+        if year_key and filename in episodes and not re.fullmatch(
+                r'-?\d{1,4}', str(fm.get(year_key, '')).strip()):
+            warn(f"no '{year_key}' as a year (podcast.year_key)")
         for m in IMG_RE.finditer(body):
             src = m.group(2).strip()
             if src.startswith(('http://', 'https://')):

@@ -42,20 +42,47 @@
         return (h ? h + ':' : '') + mm + ':' + (s < 10 ? '0' : '') + s;
     }
 
-    document.querySelectorAll('.episode-player').forEach(function (card) {
-        var audio = card.querySelector('audio');
+    // With podcast.persistent_player, player-dock.js (loaded just before this
+    // file) owns the one <audio> that plays, so playback survives moving
+    // between pages. A card then drives the dock instead of its own element,
+    // and shows progress only while the dock is playing this card's episode.
+    // Without the dock - every other site, and the embed player - `dock` is
+    // undefined and everything below is the card driving its own <audio>.
+    function initCard(card) {
+        if (card.getAttribute('data-player-ready')) return;
+        var own = card.querySelector('audio');
         var play = card.querySelector('.episode-play');
         var label = card.querySelector('.episode-play .t');
         var track = card.querySelector('.episode-progress');
         var bar = card.querySelector('.episode-progress .bar');
         var elapsed = card.querySelector('.episode-elapsed');
-        if (!audio || !play || !track) return;
+        if (!own || !play || !track) return;
+        card.setAttribute('data-player-ready', '1');
+
+        var dock = window.PlayerDock;
+        var audio = dock ? dock.audio : own;
+        var src = own.getAttribute('src') ? new URL(own.getAttribute('src'), location.href).href : '';
+        // Listeners on the dock's <audio> outlive this card when the page is
+        // swapped; the dock aborts this signal on every swap, which removes them.
+        var opts = dock ? { signal: dock.pageSignal() } : undefined;
+        function mine() { return !dock || dock.isCurrent(src); }
+        function info() {
+            var img = card.querySelector('.episode-player-head img');
+            var name = card.querySelector('.episode-name');
+            return {
+                src: src,
+                title: name ? name.textContent : document.title,
+                href: location.pathname,
+                cover: img ? img.getAttribute('src') : '',
+                duration: stated
+            };
+        }
 
         // Only now is the native control redundant. Removing the attribute
         // before this point would leave a player-less page if anything above
         // threw.
-        audio.removeAttribute('controls');
-        audio.style.display = 'none';
+        own.removeAttribute('controls');
+        own.style.display = 'none';
         card.querySelector('.episode-controls').hidden = false;
 
         // The duration in the markup is the feed's, which is what lets the page
@@ -65,12 +92,16 @@
         if (label && stated) label.textContent = stated;
 
         function paint() {
-            var d = audio.duration;
-            var pct = d ? (audio.currentTime / d) * 100 : 0;
+            // A card whose episode is not the one in the dock shows its own
+            // length and no progress, rather than another episode's position.
+            var source = mine() ? audio : own;
+            var d = source.duration;
+            var t = mine() ? audio.currentTime : 0;
+            var pct = d ? (t / d) * 100 : 0;
             bar.style.width = pct + '%';
             track.setAttribute('aria-valuenow', Math.round(pct));
             if (elapsed) {
-                elapsed.textContent = fmt(audio.currentTime) + ' / ' + fmt(d);
+                elapsed.textContent = fmt(t) + ' / ' + fmt(d);
             }
         }
 
@@ -89,6 +120,10 @@
         }
 
         play.addEventListener('click', function () {
+            if (dock) {
+                dock.toggle(info());
+                return;
+            }
             if (audio.paused) {
                 // A play() rejection is normal, not exceptional: autoplay
                 // policies and a still-loading source both land here, and the
@@ -101,26 +136,41 @@
             }
         });
 
-        audio.addEventListener('play', function () { setPlayingState(true); });
-        audio.addEventListener('pause', function () { setPlayingState(false); });
-        audio.addEventListener('ended', function () { setPlayingState(false); });
+        audio.addEventListener('play', function () { setPlayingState(mine()); }, opts);
+        audio.addEventListener('pause', function () { setPlayingState(false); }, opts);
+        audio.addEventListener('ended', function () { setPlayingState(false); }, opts);
+        audio.addEventListener('emptied', function () {
+            // The dock moved on to another episode: this card is idle again.
+            if (!mine()) { setPlayingState(false); paint(); }
+        }, opts);
         audio.addEventListener('timeupdate', function () {
+            if (!mine()) return;
             paint();
             if (label && !audio.paused) label.textContent = fmt(audio.currentTime);
-        });
-        audio.addEventListener('loadedmetadata', function () {
+        }, opts);
+        own.addEventListener('loadedmetadata', function () {
             // The real duration replaces the feed's now that we have it. Doing
             // this only here, rather than up front, is what lets the page show a
             // length before any audio is fetched.
-            if (isFinite(audio.duration)) stated = fmt(audio.duration);
-            if (label && audio.paused) label.textContent = stated;
+            if (isFinite(own.duration)) stated = fmt(own.duration);
+            if (label && (audio.paused || !mine())) label.textContent = stated;
             paint();
         });
 
         function seekTo(clientX) {
             var box = track.getBoundingClientRect();
             var ratio = Math.min(1, Math.max(0, (clientX - box.left) / box.width));
+            if (dock && !mine()) {
+                // Seeking an episode the dock is not playing starts it there.
+                dock.load(info(), false);
+            }
             if (audio.duration) audio.currentTime = ratio * audio.duration;
+            else if (own.duration) {
+                var target = ratio * own.duration;
+                audio.addEventListener('loadedmetadata', function once() {
+                    audio.currentTime = target;
+                }, { once: true });
+            }
         }
 
         // Click to jump, drag to scrub. Pointer events rather than mouse ones so
@@ -152,9 +202,21 @@
             if (e.key === 'End') { audio.currentTime = duration; e.preventDefault(); return; }
             if (!step) return;
             e.preventDefault();
+            if (!mine()) return;
             audio.currentTime = Math.max(0, Math.min(duration, audio.currentTime + step));
         });
 
+        // Opening the page of the episode that is already playing in the dock
+        // shows it playing, not a fresh play button.
+        if (dock) setPlayingState(mine() && !audio.paused);
         paint();
-    });
+    }
+
+    function init(root) {
+        (root || document).querySelectorAll('.episode-player').forEach(initCard);
+    }
+
+    // The dock calls this after it swaps a page in.
+    window.EnginePlayer = { init: init };
+    init(document);
 }());

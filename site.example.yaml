@@ -286,7 +286,37 @@ links:
 #   #   apple: "https://podcasts.apple.com/..."
 #   #   spotify: "https://open.spotify.com/show/..."
 #   #   fyyd: "https://fyyd.de/podcast/..."
+#
+#   # Presentation, all optional (engine/docs/podcast-presentation.md):
+#   # seasons turns the episode list into one contact sheet per season, with
+#   # blank frames for what is not released yet (every episode then needs
+#   # season:); fields shows chosen frontmatter keys with each episode;
+#   # persistent_player keeps an episode playing while the listener browses.
+#   # seasons:
+#   #   size: 10
+#   #   position: top        # the sheet first; default bottom
+#   # year_key: year         # an episode's year, for blank frames and spans
+#   # fields:
+#   #   year: "Year"
+#   #   place: "Place"
+#   # visual_labels:
+#   #   withheld: "Not shown"
+#   #   stand-in: "Stand-in"
+#   # persistent_player: true
+#   # Episode pages as an inspection tray - picture and captions beside the
+#   # story, the season's sheet underneath - and the newest episode on a tray
+#   # at the top of the list page.
+#   # stage: true
 
+
+# A look of your own: theme.stylesheet and theme.script name files in
+# public_static/ that load after the engine's, so they add to the theme rather
+# than replace it (engine/docs/podcast-presentation.md). Next to the brand
+# colour:
+# theme:
+#   accent: "#0C7C74"
+#   stylesheet: "/site.css"
+#   script: "/site.js"
 
 # Markup the engine has no key for? Put your own copy of the page template at
 # templates/base.html in the repo root and it wins over the engine's. It is

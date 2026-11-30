@@ -589,6 +589,10 @@ trailer), but RSS allows one enclosure per item. First rather than largest or
 last means the author decides by writing order, which is the only rule that is
 obvious from reading the post.
 
+`visual: withheld` empties the episode's `image`, which is the one value the
+player, the list, `<itunes:image>`, `og:image` and the Bluesky card all read,
+so the picture is gone from all of them at once.
+
 ### `show_guid()`
 
 The channel-level `<podcast:guid>`: a UUIDv5 of the feed URL with protocol and
@@ -796,6 +800,53 @@ precedence that already lets `pages/index.md` replace the generated homepage. A
 show with a real about-page to write should not have to fight the generator for
 its own URL. Appends to `sitemap_urls` before the sitemap is frozen.
 
+The row adds `data-visual` (for a `visual:` other than photo), the
+`podcast.fields` captions and the dock's `data-dock-*` attributes only when the
+site configures them, so on every other site it is unchanged. With
+`podcast.seasons`, `build_podcast_page()` hands over to
+`build_season_pages()` after building the hero and returns.
+
+### Podcast presentation (`podcast.fields`, `visual:`, `podcast.seasons`, `podcast.stage`, `podcast.persistent_player`)
+
+All optional; see [`podcast-presentation.md`](podcast-presentation.md) for the
+settings and the markup.
+
+- `episode_visual(meta)` - `'photo'`, `'withheld'` or `'stand-in'`. An unknown
+  value is fatal: a misspelt `withheld` falling back to `photo` would publish
+  the picture that must not be shown.
+- `_field_value()`, `_fields_inline_html(meta, css_class)`,
+  `_fields_list_html(meta)` - the captions: values in a row on frames and
+  rows, labelled `<dl class="episode-fields">` under an episode page's byline.
+  Both return `''` when nothing is configured or present.
+- `_dock_attrs(post)` - `data-dock-src/title/href/cover/duration` for
+  `player-dock.js`, or `''` without `podcast.persistent_player`.
+- `_episode_year(post)` - `podcast.year_key`'s value as an int, or None.
+  `_episode_sort_key(post)` - `episode_number`, then release date.
+  `_season_number(post)` - fatal when missing with seasons on, because the
+  episode would otherwise be on no sheet.
+- `_frame_picture_html()`, `_frame_html()`, `_unexposed_frame_html()`,
+  `_season_sheet_html(number, posts)` - a sheet: released frames, then blank
+  ones up to `seasons.size`. **A blank frame carries only its number.**
+  Scheduled episodes never reach this function (they are not in `posts`),
+  and the blank frames are built from a count rather than from them, so
+  nothing about them can leak.
+- `_seasons_of(episodes)`, `_season_nav_html()`, `_season_markdown()`,
+  `build_season_pages(...)` - the list page shows the newest sheet,
+  `/seasons/<n>.html` every sheet, each with an llms.txt copy and a sitemap entry.
+- `episode_stage_html(post, body_html=None, tags_html='')` (`podcast.stage`)
+  - the tray: plate and captions left, dossier right. With `body_html` it is
+  the episode page (h1 and the whole body); without, the list page's
+  newest-episode tray (title link, summary, `_stage_lead_html()` - the first
+  text paragraph as plain text - and a Listen link the dock can take over).
+  `_stage_kicker_html()` is the line above the title. In `build_site()`'s post
+  loop an episode on a stage site renders the tray, then its season's sheet
+  with `current=` its slug; every other post takes the unchanged article
+  branch. `_frame_picture_html(post, lazy=False)` is the plate, since it is
+  above the fold.
+- `seasons.position: top` reverses the order on both pages: sheet first,
+  then the tray (and on the list page the show header), so reading and tab
+  order follow what is seen rather than being rearranged by CSS.
+
 ### `safe_render(template, mappings)`
 
 Substitute %PLACEHOLDER% values into the base template.
@@ -814,6 +865,14 @@ blocks instead, because each is optional and must be absent rather than empty:
 (`_header_nav_html()`) and %SITE_BRANDING% (`_site_branding_html()`). The last
 two are the one place author text becomes markup rather than an attribute
 value, so they are escaped element by element inside their builders.
+
+%THEME_OVERRIDES% is `_theme_overrides_html()` (the brand colour, then
+`theme.stylesheet` via `_site_stylesheet_html()`) plus `_site_script_html()`
+(`theme.script`, deferred). The embed player uses `_theme_overrides_html()`
+alone, so a site's script never runs inside someone else's page. Both site
+files carry `_site_file_version(href)`, a content hash, and a missing file is
+fatal. %PODCAST_SCRIPT% gains `player-dock.js`, ahead of `podcast.js`, with
+`podcast.persistent_player`.
 
 ### `rss_item_xml(post)`
 

@@ -87,6 +87,10 @@ STATIC_SOURCE_DIRS = (THEME_STATIC_DIR, SITE_STATIC_DIR)
 # copies are cleaned up rather than sitting there being uploaded forever.
 PODCAST_ONLY_ASSETS = ("subscribe-button", "podcast.js")
 
+# The persistent player (podcast.persistent_player). Same bargain one level
+# down: only a site that switches it on links it, so only that site gets it.
+DOCK_ONLY_ASSETS = ("player-dock.js",)
+
 # --- Compiled output ---
 PUBLIC_DIR = os.path.join(REPO_ROOT, "public")
 PUBLIC_ASSETS_DIR = os.path.join(PUBLIC_DIR, "assets")
