@@ -74,7 +74,15 @@ Further rules:
   becomes part of every subscriber's app.
 - Optional for episodes: `episode_number`, `season`, `episode_type` (`full`,
   `trailer`, `bonus`), `explicit` (true/false), `image` (an `assets/...` path
-  to the episode's own artwork).
+  to the episode's own artwork), and `feed_image` (the same picture as a
+  square of 1400 to 3000 pixels, used only as the artwork in podcast apps;
+  without it the feed uses `image`, and `--check` warns when that is not
+  square or the wrong size).
+- **A transcript goes last**, under the heading named in
+  `display.transcript_heading`. The page folds it away, and the podcast feed
+  stops at it and links to it, because Apple cuts episode descriptions at
+  4000 characters. Everything listeners need in their app (links, credits)
+  belongs above it.
 - **Read the site's `podcast:` section in `site.yaml` before writing an
   episode** (see [`podcast-presentation.md`](podcast-presentation.md)):
   - with `seasons:`, every episode **must** have `season: <number>` and should

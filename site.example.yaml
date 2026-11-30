@@ -425,10 +425,13 @@ display:
   # merely mentions the word is left alone. The first match in a post wins, and
   # the heading's own wording becomes the summary label.
   #
-  # Page only. The RSS and podcast feeds keep the flat text - podcast clients
-  # sanitise shownotes against a tag whitelist that <details> is not on - and
-  # the search index is built from stripped text either way, so a transcript
-  # stays fully searchable.
+  # The podcast feed (podcast.xml) stops at the heading and links to the
+  # transcript on the page instead: Apple cuts episode descriptions at 4000
+  # characters, and a transcript would push the rest of the shownotes past
+  # that. The blog feed (feed.xml) keeps the whole text, flat - feed readers
+  # sanitise against a tag whitelist that <details> is not on - and the search
+  # index is built from stripped text either way, so a transcript stays fully
+  # searchable.
   # transcript_heading: "Transkript"
 
   # Optional. The heading over the written archive - "Latest Stories" on a

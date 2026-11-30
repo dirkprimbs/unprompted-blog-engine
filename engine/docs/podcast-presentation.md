@@ -61,6 +61,13 @@ each entry carrying `data-field="<key>"` for styling).
 | `withheld` | an unprinted frame: the year (`year_key`) and `visual_labels.withheld` | the show cover |
 | `stand-in` | the episode's `image:`, labelled with `visual_labels.stand-in` | the episode's `image:` |
 
+Podcast apps show an episode's artwork only when it is a square of 1400 to
+3000 pixels. A photograph rarely is, so an episode can name a second file for
+the feed alone: `feed_image:`, the same picture prepared as a square. The
+feed's `<itunes:image>` uses it; the frame, the tray, the player and link
+cards keep `image:`. `./publish.sh --check` warns about feed artwork of the
+wrong shape or size. `withheld` drops both.
+
 `withheld` is for a photograph the show discusses but has no right to
 reproduce. It removes the episode's `image:` **everywhere at once**: the
 list, the player card, `<itunes:image>`, `og:image` and the Bluesky

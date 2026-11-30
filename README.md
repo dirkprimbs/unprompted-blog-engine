@@ -186,7 +186,11 @@ can paste in a GUID from a show you are migrating and have it used verbatim.
 leaves the show. `episode_number:`, `season:`, `episode_type:` (`full`,
 `trailer`, `bonus`) and `explicit:` feed the matching iTunes tags. `published:`
 takes a full timestamp where `date:` is day-precision, which matters when two
-episodes share a day.
+episodes share a day. `image:` is the episode's own artwork; `feed_image:` is a
+square version of it for podcast apps, which ignore artwork that is not a
+square of 1400 to 3000 pixels. With `display.transcript_heading` set, the
+podcast feed stops at the transcript and links to it, so shownotes stay under
+Apple's 4000-character limit.
 
 Episode durations need `mutagen` (`pip install -r requirements.txt`). Without
 it everything still builds and the feed simply omits `<itunes:duration>`.

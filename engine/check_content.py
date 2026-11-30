@@ -33,6 +33,7 @@ import sys
 import yaml
 
 import audio
+import images
 import release
 from build_blog import _standalone_link, IMG_RE
 from config import SITE_TIMEZONE, PODCAST, VISUAL_MODES
@@ -64,6 +65,34 @@ def _split(text):
 def _tags(fm):
     tags = fm.get('tags') or []
     return [str(t) for t in (tags if isinstance(tags, list) else [tags])]
+
+
+def feed_artwork_problems(fm):
+    """What podcast apps would object to in an episode's <itunes:image>.
+
+    Apple wants a square of 1400 to 3000 pixels and ignores, or crops, anything
+    else; Spotify follows the same rule. The picture in the feed is
+    `feed_image:` if there is one, else `image:`. A withheld episode has none
+    (the show cover stands in), and without Pillow the size cannot be read, so
+    neither is checked.
+    """
+    if str(fm.get('visual') or '').strip().lower() == 'withheld':
+        return []
+    key = 'feed_image' if fm.get('feed_image') else 'image'
+    src = str(fm.get(key) or '').strip()
+    if not src or src.startswith(('http://', 'https://')):
+        return []
+    path = os.path.abspath(os.path.join(CONTENT_DIR, src.lstrip('/')))
+    if not os.path.exists(path):
+        return [f"{key} not found: {src}"]
+    size = images.dimensions(path)
+    if not size:
+        return []
+    w, h = size
+    if w != h or not 1400 <= w <= 3000:
+        hint = "" if key == 'feed_image' else " - add a square 'feed_image:' for the feed"
+        return [f"{key} is {w}x{h}; podcast apps want a square of 1400 to 3000 px{hint}"]
+    return []
 
 
 def check(paths_named=()):
@@ -201,6 +230,9 @@ def check(paths_named=()):
         if year_key and filename in episodes and not re.fullmatch(
                 r'-?\d{1,4}', str(fm.get(year_key, '')).strip()):
             warn(f"no '{year_key}' as a year (podcast.year_key)")
+        if filename in episodes:
+            for problem in feed_artwork_problems(fm):
+                warn(problem)
         for m in IMG_RE.finditer(body):
             src = m.group(2).strip()
             if src.startswith(('http://', 'https://')):

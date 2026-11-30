@@ -450,6 +450,30 @@ every site out in full, this one included, and that is the link to mark as
 "you are here". The site's own `/` entry is not - it is the way back to the
 front page from every other page.
 
+### `_collapse_transcript(html_body)` / `_transcript_marker(html_body)` / `_feed_shownotes(html_body, page_url)`
+
+`display.transcript_heading` names the heading a transcript starts with.
+`_transcript_marker()` finds it - a `<p>` or `<h1>`-`<h6>` whose whole text is
+the word, optionally introducing itself ("Transkript der Episode:"), at most 60
+characters - and returns the match and the heading's text, or None. It is the
+one place that rule lives, so the page and the feed cannot disagree about where
+a transcript begins.
+
+`_collapse_transcript()` (the page) folds everything from the marker to the end
+of the post into `<details class="transcript" id="transcript">`, the heading's
+wording as its `<summary>`. Applied at render time, never to the stored
+`html_body`.
+
+`_feed_shownotes()` (the podcast feed) cuts the body at the marker and puts a
+link to the page's `#transcript` in its place, in the heading's own wording.
+Apple cuts an episode description at 4000 characters and a transcript is
+nearly always longer than that alone, so a feed that carried it would end at an
+arbitrary point - usually after the links and credits that come before the
+transcript had already been pushed out of `<itunes:summary>`. Only the podcast
+feed: the blog `feed.xml` is read by feed readers with no such cap and keeps the
+whole body. A body without a marker, or a site without the setting, is returned
+unchanged.
+
 ### `_externalize_links(html_body)`
 
 Give off-site links `target="_blank" rel="noopener"` so they open in a new
@@ -591,7 +615,14 @@ obvious from reading the post.
 
 `visual: withheld` empties the episode's `image`, which is the one value the
 player, the list, `<itunes:image>`, `og:image` and the Bluesky card all read,
-so the picture is gone from all of them at once.
+so the picture is gone from all of them at once. It empties `feed_image` too.
+
+`feed_image:` (frontmatter) is the same picture prepared for podcast apps, which
+want a square of 1400 to 3000 pixels: it goes on the episode dict as
+`feed_image` and is read by `podcast_item_xml()` alone. Everything else keeps
+`image`, which can be any shape - an episode page showing a portrait photograph
+should not have to show it padded to a square because of a rule that belongs to
+Apple.
 
 ### `show_guid()`
 
@@ -679,7 +710,10 @@ hard-coded, and the whole iTunes block has no counterpart in a blog feed.
 Everything Apple requires is emitted unconditionally, since a feed missing one
 is rejected at submission with a message naming the tag but not the reason.
 `<itunes:summary>` is plain text via `plain_text()` capped at 4000 chars - Apple
-rejects markup there even though `<description>` allows it. Not emitted:
+rejects markup there even though `<description>` allows it. Both it and
+`<content:encoded>` are built from `_feed_shownotes()`, so a transcript is
+replaced by a link to it. `<itunes:image>` is the episode's `feed_image`, else
+its `image`, else absent (the channel cover applies). Not emitted:
 `<itunes:block>` and `<itunes:complete>` (harmful unless meant),
 `<managingEditor>`/`<webMaster>` (publish an email in plain text for no
 benefit), `<itunes:keywords>` (deprecated).

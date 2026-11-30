@@ -510,12 +510,18 @@ def embed_audio(markdown_text, meta):
         # the episode falls back to the show cover everywhere at once.
         artwork = ('' if episode_visual(meta) == 'withheld'
                    else str(meta.get('image') or '').strip())
+        # `feed_image:` is the same picture prepared for podcast apps, which
+        # want a square of 1400 to 3000 pixels: <itunes:image> only. The page,
+        # the player and link cards keep `image:`, which can be any shape.
+        feed_artwork = ('' if episode_visual(meta) == 'withheld'
+                        else str(meta.get('feed_image') or '').strip())
         current = {
             'url': url,
             'bytes': int(size or 0),
             'seconds': seconds,
             'mime': mime,
             'image': artwork,
+            'feed_image': feed_artwork,
             'post_title': str(meta.get('title', '')),
         }
         if episode is None:
@@ -1291,9 +1297,10 @@ def parse_markdown_file(filepath, valid_slugs=None):
     # nothing above sees it. On most shows it slips through anyway because the
     # same picture also appears in the shownotes - which is exactly the kind of
     # coincidence that hides a bug until the one episode that does not do that.
-    artwork = str(frontmatter.get('image') or '').strip().lstrip('/')
-    if artwork.startswith('assets/') and artwork not in hosted:
-        hosted.append(artwork)
+    for key in ('image', 'feed_image'):
+        artwork = str(frontmatter.get(key) or '').strip().lstrip('/')
+        if artwork.startswith('assets/') and artwork not in hosted:
+            hosted.append(artwork)
     for local_path in hosted:
         src_disk = os.path.join(CONTENT_DIR, local_path)
         if os.path.exists(src_disk):
@@ -1400,8 +1407,26 @@ def _collapse_transcript(html_body):
     survives a failed script load, and recent Chrome and Firefox expand it
     automatically when find-in-page matches something inside.
     """
-    if not TRANSCRIPT_HEADING:
+    found = _transcript_marker(html_body)
+    if not found:
         return html_body
+    match, text = found
+    return (f'{html_body[:match.start()]}'
+            f'<details class="transcript" id="transcript">'
+            f'<summary>{esc(text)}</summary>'
+            f'{html_body[match.end():]}'
+            f'</details>')
+
+
+def _transcript_marker(html_body):
+    """(match, heading text) for the block a transcript starts with, or None.
+
+    Shared by _collapse_transcript() (the page) and _feed_shownotes() (the
+    podcast feed), so the two can never disagree about where a transcript
+    begins. None whenever display.transcript_heading is unset.
+    """
+    if not TRANSCRIPT_HEADING:
+        return None
     needle = TRANSCRIPT_HEADING.lower()
     for match in _TRANSCRIPT_BLOCK_RE.finditer(html_body):
         text = re.sub(r'<[^>]+>', ' ', match.group(2))
@@ -1411,16 +1436,29 @@ def _collapse_transcript(html_body):
         lowered = text.lower()
         # Bare word, or the word introducing itself ("Transkript der Episode:").
         # Not a plain prefix test: that would match "Transkriptionsdienste".
-        if not (lowered == needle
+        if (lowered == needle
                 or lowered.startswith(needle + ' ')
                 or lowered.startswith(needle + ':')):
-            continue
-        return (f'{html_body[:match.start()]}'
-                f'<details class="transcript">'
-                f'<summary>{esc(text)}</summary>'
-                f'{html_body[match.end():]}'
-                f'</details>')
-    return html_body
+            return match, text
+    return None
+
+
+def _feed_shownotes(html_body, page_url):
+    """A podcast feed's shownotes: the body up to the transcript, then a link to it.
+
+    Apple cuts an episode description at 4000 characters, and a transcript is
+    almost always longer than that on its own - so a feed that carried it would
+    lose the transcript's end, and with it the links and credits that usually
+    come after the story, at an arbitrary point. The page keeps the whole
+    transcript; the feed says where it is, in the heading's own wording. A body
+    with no transcript marker is returned unchanged.
+    """
+    found = _transcript_marker(html_body)
+    if not found:
+        return html_body
+    match, text = found
+    return (f'{html_body[:match.start()].rstrip()}\n'
+            f'<p><a href="{esc(page_url)}#transcript">{esc(text)}</a></p>')
 
 
 def _externalize_links(html_body):
@@ -3324,6 +3362,7 @@ def podcast_item_xml(post):
     summary = html.escape(post.get('summary', ''), quote=True)
 
     body = strip_player(post.get('html_body', ''))
+    body = _feed_shownotes(body, f"{SITE_URL}{post_href(post['slug'])}")
     body = re.sub(r'src="/assets/', f'src="{SITE_URL}/assets/', body)
     body = re.sub(r'href="(/[^"]+\.html)"', f'href="{SITE_URL}\\1"', body)
 
@@ -3347,7 +3386,11 @@ def podcast_item_xml(post):
     explicit = post.get('explicit')
     explicit = PODCAST['explicit'] if explicit is None else bool(explicit)
     optional.append(f'<itunes:explicit>{str(explicit).lower()}</itunes:explicit>')
-    art = _episode_artwork(post.get('episode'))
+    # The feed's own square artwork when the episode has one (`feed_image:`),
+    # else the artwork every other surface shows. Withheld episodes have
+    # neither (see embed_audio), so they fall back to the show cover.
+    art = _episode_artwork({'image': (post.get('episode') or {}).get('feed_image')}) \
+        or _episode_artwork(post.get('episode'))
     if art:
         art_url = SITE_URL + art if art.startswith('/') else art
         optional.append(f'<itunes:image href="{html.escape(art_url, quote=True)}" />')
