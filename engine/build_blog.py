@@ -393,6 +393,23 @@ def _card_image(meta):
     return None
 
 
+def _newest_first_key(post):
+    """Sort key for newest-first lists: the day, then the release moment, then
+    the episode number. The day alone left posts released on the same day in
+    whatever order the filesystem listed them - so a show launching with three
+    episodes at once opened on the middle one."""
+    try:
+        when = release.parse_timestamp(post.get('published'))
+    except release.ReleaseError:
+        when = None
+    number = post.get('episode_number') or post.get('episode_no') or 0
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        number = 0
+    return (str(post.get('date', '')), when.isoformat() if when else '', number)
+
+
 def _og_image_tags(url):
     """The og:image / twitter:image block for one absolute image URL."""
     return (f'<meta property="og:image" content="{esc(url)}">\n'
@@ -3681,7 +3698,7 @@ def build_site():
     if skipped_files:
         print(f"⚠️  {len(skipped_files)} file(s) skipped due to parse errors: {', '.join(skipped_files)}")
 
-    posts.sort(key=lambda x: str(x.get('date', '')), reverse=True)
+    posts.sort(key=_newest_first_key, reverse=True)
 
     # Checked once, against every post, before any page is written. Withheld
     # posts count as known: moderating a thread ahead of its release is not a
@@ -3954,7 +3971,7 @@ def build_site():
                 archive_page_href))
 
     for tag, tagged_posts in tags_map.items():
-        tagged_posts.sort(key=lambda x: str(x.get('date', '')), reverse=True)
+        tagged_posts.sort(key=_newest_first_key, reverse=True)
         tag_slug = slugify_tag(tag)
         
         total_tag_posts = len(tagged_posts)

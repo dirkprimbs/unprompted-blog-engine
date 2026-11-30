@@ -147,5 +147,19 @@ class CardImage(unittest.TestCase):
         self.assertNotIn('og:image', out)
 
 
+
+class Order(unittest.TestCase):
+    def test_same_day_releases_are_ordered_by_moment_then_number(self):
+        posts = [{'date': '2026-11-30', 'published': '2026-11-30 14:01:00-05:00', 'episode_number': 2},
+                 {'date': '2026-11-30', 'published': '2026-11-30 14:02:00-05:00', 'episode_number': 3},
+                 {'date': '2026-11-29'},
+                 {'date': '2026-11-30', 'published': '2026-11-30 14:00:00-05:00', 'episode_number': 1}]
+        posts.sort(key=build_blog._newest_first_key, reverse=True)
+        self.assertEqual([p.get('episode_number') for p in posts], [3, 2, 1, None])
+        same = [{'date': '2026-11-30', 'episode_number': 1}, {'date': '2026-11-30', 'episode_number': 2}]
+        same.sort(key=build_blog._newest_first_key, reverse=True)
+        self.assertEqual(same[0]['episode_number'], 2)
+
+
 if __name__ == '__main__':
     unittest.main()

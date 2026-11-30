@@ -1028,3 +1028,11 @@ their mtime and lftp's mirror skips re-uploading them.
 
 Migrating a podcast onto this engine is documented separately in
 [`podlove-migration.md`](podlove-migration.md).
+
+### `_newest_first_key(post)`
+
+The sort key for every newest-first list (the archive, tag pages, the episode
+list and with it the episode the front page features): the day, then the
+release moment from `published:`, then `episode_number`. Sorting on the day
+alone left posts released on the same day in filesystem order, so a show that
+launched three episodes at once opened on the middle one.
