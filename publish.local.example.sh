@@ -5,6 +5,9 @@ FTP_HOST="ftp.example.com"
 FTP_USER="your-username"
 FTP_PASS="your-password"
 FTP_REMOTE_DIR="/"
+# Optional: how many files to upload at once (default 4). Set 1 if your host
+# allows only one connection per login.
+# FTP_PARALLEL=4
 
 # Optional: only needed if a model role in ingest.py uses the "openrouter"
 # provider. Must be exported so ingest.py (a child process) inherits it.

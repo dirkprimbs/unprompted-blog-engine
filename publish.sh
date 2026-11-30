@@ -295,8 +295,20 @@ compile_site() {
 }
 
 # Mirror public/ to the live web space over FTP.
+#
+# Transfers run FTP_PARALLEL at a time (default 4, set it in publish.local.sh).
+# What makes a big upload slow is not bytes but files: every file is its own
+# FTPS data connection with its own TLS handshake, about a second each however
+# small the file is, so a change that touches every page (a menu entry, a new
+# stylesheet) costs a second per page done one after another. Several at once
+# overlap those handshakes. Set FTP_PARALLEL=1 for a host that limits a login
+# to a single connection.
 ftp_sync() {
-    echo "☁️  Syncing public/ folder to web space via FTP..."
+    local parallel="${FTP_PARALLEL:-4}"
+    case "$parallel" in
+        ''|*[!0-9]*|0) echo "❌ FTP_PARALLEL must be a whole number of at least 1 (got '$parallel')." >&2; exit 1 ;;
+    esac
+    echo "☁️  Syncing public/ folder to web space via FTP ($parallel transfers at a time)..."
     lftp -u "$FTP_USER","$FTP_PASS" "$FTP_HOST" <<EOF
 # Encrypt the connection (FTPS / AUTH TLS). ssl-force refuses to fall back to
 # plaintext, so credentials and files are never sent in the clear even if the
@@ -317,7 +329,7 @@ set ftp:ssl-protect-data yes
 set ftp:list-options -a
 mkdir -p "$FTP_REMOTE_DIR"
 cd "$FTP_REMOTE_DIR"
-mirror -R public/ . --delete --verbose
+mirror -R public/ . --delete --verbose --parallel=$parallel
 quit
 EOF
 }
