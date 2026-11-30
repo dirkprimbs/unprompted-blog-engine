@@ -364,11 +364,11 @@ def _episode_artwork(episode_or_meta):
 def _card_image(meta):
     """The absolute URL of a post's social-card image, or None for none.
 
-    Three sources in order - an image in the post's own body, an episode's
-    frontmatter artwork, then the show cover - and three URL shapes to
-    reconcile: 'first_image' is site-root-relative with no leading slash,
-    _episode_artwork() returns root-absolute, and either may already be a remote
-    URL that has to pass through untouched.
+    Sources in order - an image in the post's own body, the post's frontmatter
+    artwork (`feed_image`, then `image`; neither when `visual: withheld`), then
+    for an episode the show cover - and two URL shapes to reconcile: hosted
+    paths are site-root-relative, with or without a leading slash, and any of
+    them may already be a remote URL that has to pass through untouched.
 
     The fallback is deliberately episodes-only. A written post with no picture
     has nothing of its own to put on a card and still gets none, which is the
@@ -379,14 +379,26 @@ def _card_image(meta):
     because their shownotes carry no images and their episodes no own artwork.
     """
     candidates = [str(meta.get('first_image') or '').strip()]
+    # The post's own frontmatter artwork: the square feed version first, since
+    # a card is cropped to a wide strip and a square loses less of a portrait
+    # than the portrait itself does. A withheld picture is on no surface.
+    if episode_visual(meta) != 'withheld':
+        candidates += [str(meta.get(k) or '').strip() for k in ('feed_image', 'image')]
     if meta.get('episode') and meta.get('podcast') is not False and PODCAST_ENABLED:
-        candidates.append(_episode_artwork(meta['episode']))
         candidates.append(str((PODCAST or {}).get('cover') or '').strip())
     for src in candidates:
         if not src:
             continue
         return src if _is_remote(src) else f"{SITE_URL}/{src.lstrip('/')}"
     return None
+
+
+def _og_image_tags(url):
+    """The og:image / twitter:image block for one absolute image URL."""
+    return (f'<meta property="og:image" content="{esc(url)}">\n'
+            f'    <meta property="og:image:alt" content="{esc(SITE_NAME)}">\n'
+            f'    <meta name="twitter:card" content="summary_large_image">\n'
+            f'    <meta name="twitter:image" content="{esc(url)}">')
 
 
 def _player_html(episode, link_target=None):
@@ -1297,6 +1309,7 @@ def parse_markdown_file(filepath, valid_slugs=None):
     # nothing above sees it. On most shows it slips through anyway because the
     # same picture also appears in the shownotes - which is exactly the kind of
     # coincidence that hides a bug until the one episode that does not do that.
+    body_images = list(hosted)
     for key in ('image', 'feed_image'):
         artwork = str(frontmatter.get(key) or '').strip().lstrip('/')
         if artwork.startswith('assets/') and artwork not in hosted:
@@ -1305,7 +1318,7 @@ def parse_markdown_file(filepath, valid_slugs=None):
         src_disk = os.path.join(CONTENT_DIR, local_path)
         if os.path.exists(src_disk):
             copy_asset_if_changed(src_disk, os.path.join(PUBLIC_DIR, local_path))
-    frontmatter['first_image'] = hosted[0] if hosted else None
+    frontmatter['first_image'] = body_images[0] if body_images else None
 
     # Reading-time estimate from the prose body (before it's transformed into
     # embeds/HTML). Stored on the meta dict so both article pages and post
@@ -3191,8 +3204,14 @@ def safe_render(template, mappings):
         )
     # Only posts with an image of their own emit og:image/twitter:image tags.
     # Everything else (homepage, tag pages, and imageless posts) omits them.
+    # On a podcast site every other page (the front page, seasons, tags) gets
+    # the show cover: it is the link most often shared, and a card without a
+    # picture is what a timeline shows for a site that gave it nothing.
     if "%OG_IMAGE_TAGS%" not in mappings:
-        mappings["%OG_IMAGE_TAGS%"] = ""
+        cover = str((PODCAST or {}).get('cover') or '').strip() if PODCAST_ENABLED else ''
+        mappings["%OG_IMAGE_TAGS%"] = (
+            _og_image_tags(cover if _is_remote(cover) else f"{SITE_URL}/{cover.lstrip('/')}")
+            if cover else "")
     # Per-page extra RSS alternate link (tag pages point at their tag feed).
     # Defaults empty so article/home pages only advertise the main feed.
     if "%ALT_FEED_LINK%" not in mappings:
@@ -3749,15 +3768,7 @@ def build_site():
         # episode always gives a scraper something to render. Absolute, so
         # Mastodon/LinkedIn/Slack resolve it regardless of the embedding page.
         og_image = _card_image(meta)
-        if og_image:
-            og_image_tags = (
-                f'<meta property="og:image" content="{esc(og_image)}">\n'
-                f'    <meta property="og:image:alt" content="{esc(SITE_NAME)}">\n'
-                f'    <meta name="twitter:card" content="summary_large_image">\n'
-                f'    <meta name="twitter:image" content="{esc(og_image)}">'
-            )
-        else:
-            og_image_tags = ""
+        og_image_tags = _og_image_tags(og_image) if og_image else ""
 
         schema_data = {
             "@context": "https://schema.org",

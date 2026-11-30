@@ -1,7 +1,8 @@
-"""Offline checks for what the podcast feed carries for an episode: shownotes
+"""Offline checks for what feeds and link cards carry for an episode: shownotes
 that stop at the transcript (Apple cuts descriptions at 4000 characters), the
 feed-only square artwork (`feed_image:`), and the --check warning for artwork
-podcast apps would refuse."""
+podcast apps would refuse, and the social-card picture (og:image) of episodes
+and of the other pages of a podcast site."""
 import os
 from pathlib import Path
 import sys
@@ -106,6 +107,44 @@ class CheckWarnings(unittest.TestCase):
     def test_withheld_and_remote_are_not_checked(self):
         self.assertEqual(self.problems(visual='withheld', image='tall.jpg'), [])
         self.assertEqual(self.problems(image='https://cdn.test/a.jpg'), [])
+
+
+class CardImage(unittest.TestCase):
+    def card(self, **meta):
+        with patch.object(build_blog, 'PODCAST_ENABLED', True), \
+                patch.object(build_blog, 'PODCAST', {'cover': '/cover.jpg', 'explicit': False}), \
+                patch.object(build_blog, 'SITE_URL', 'https://x.test'):
+            return build_blog._card_image(meta)
+
+    def test_order(self):
+        ep = {'url': '/audio/a.mp3'}
+        self.assertEqual(self.card(first_image='assets/body.jpg', image='assets/i.jpg', episode=ep),
+                         'https://x.test/assets/body.jpg')
+        self.assertEqual(self.card(image='assets/i.jpg', feed_image='assets/sq.jpg', episode=ep),
+                         'https://x.test/assets/sq.jpg')
+        self.assertEqual(self.card(image='assets/i.jpg', episode=ep), 'https://x.test/assets/i.jpg')
+        self.assertEqual(self.card(episode=ep), 'https://x.test/cover.jpg')
+
+    def test_withheld_falls_back_to_the_cover(self):
+        self.assertEqual(self.card(visual='withheld', image='assets/i.jpg', feed_image='assets/sq.jpg',
+                                   episode={'url': '/audio/a.mp3'}), 'https://x.test/cover.jpg')
+
+    def test_written_post_without_a_picture_has_none(self):
+        self.assertIsNone(self.card())
+        self.assertEqual(self.card(image='assets/i.jpg'), 'https://x.test/assets/i.jpg')
+
+    def test_other_pages_of_a_podcast_site_get_the_cover(self):
+        tpl = '<head>%OG_IMAGE_TAGS%</head><main>%MAIN_CONTENT%</main>'
+        with patch.object(build_blog, '_subscribe_item_html', return_value=''), \
+                patch.object(build_blog, 'PODCAST_ENABLED', True), \
+                patch.object(build_blog, 'PODCAST', {'cover': '/cover.jpg', 'explicit': False}), \
+                patch.object(build_blog, 'SITE_URL', 'https://x.test'):
+            out = build_blog.safe_render(tpl, {'%MAIN_CONTENT%': 'x', '%SUBSCRIBE_ITEM%': ''})
+        self.assertIn('og:image" content="https://x.test/cover.jpg"', out)
+        with patch.object(build_blog, '_subscribe_item_html', return_value=''), \
+                patch.object(build_blog, 'PODCAST_ENABLED', False):
+            out = build_blog.safe_render(tpl, {'%MAIN_CONTENT%': 'x', '%SUBSCRIBE_ITEM%': ''})
+        self.assertNotIn('og:image', out)
 
 
 if __name__ == '__main__':

@@ -314,7 +314,8 @@ def card_image_path(fm, body, episode=False):
 
     The same order build_blog._card_image() uses for og:image - the first
     hosted image in the body (Markdown or raw HTML), then the frontmatter
-    'image', then for an episode the show's cover - so the card Bluesky is
+    'feed_image' and 'image' (unless 'visual: withheld'), then for an episode
+    the show's cover - so the card Bluesky is
     handed shows the picture every crawling network finds for itself. Remote
     images are skipped: the build never hosts them, so there is no file to
     upload.
@@ -324,7 +325,9 @@ def card_image_path(fm, body, episode=False):
     always has at least the artwork of its show."""
     candidates = re.findall(r'!\[.*?\]\(\s*(assets/[^)\s"]+)', body)
     candidates += re.findall(r'src="(assets/[^"]+)"', body)
-    candidates.append(_fm_value(fm, "image"))
+    if str(_fm_value(fm, "visual") or "").strip().lower() != "withheld":
+        candidates.append(_fm_value(fm, "feed_image"))
+        candidates.append(_fm_value(fm, "image"))
     if episode and PODCAST:
         candidates.append(PODCAST.get("cover"))
     for src in candidates:

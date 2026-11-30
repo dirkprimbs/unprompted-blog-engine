@@ -570,17 +570,24 @@ tolerates, costing a progress bar rather than the feed.
 The absolute URL of a post's social-card image (`og:image`/`twitter:image` and
 the JSON-LD `image`), or `None`.
 
-Prefers the post's own first hosted body image, then - **for episodes only** -
-the episode's frontmatter artwork, then `podcast.cover`. It also reconciles
-three URL shapes that do not agree: `first_image` is site-root-relative without
-a leading slash, `_episode_artwork()` returns root-absolute, and either may
-already be a remote URL that must pass through untouched.
+Prefers the post's own first hosted body image (`first_image`, body images
+only), then the post's frontmatter artwork - `feed_image` before `image`,
+because a card is cropped to a wide strip and a square loses less of a
+portrait photograph than the portrait does, and neither when `visual:
+withheld` - then, **for episodes only**, `podcast.cover`. Hosted paths may
+or may not carry a leading slash, and a remote URL passes through untouched.
 
 A written post with no picture still gets no card image, which is the behaviour
 that predates this function. The fallback exists because two migrated shows were
 publishing every episode with none at all - their shownotes carry no images and
 their episodes no artwork of their own - so every link to them rendered as a
 bare text card in every scraper that shows one.
+
+**The other pages of a podcast site** - the front page, season and tag pages,
+standalone pages - have no post and so no `_card_image()`; `safe_render()`
+gives them `podcast.cover` instead of nothing (`_og_image_tags()` builds the
+block for both). The front page is the link a show gets shared by most. A site
+without a podcast renders those pages without an og:image, as before.
 
 ### `_player_html(episode, link_target=None)`
 
