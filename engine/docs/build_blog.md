@@ -29,6 +29,22 @@ not in the page `<title>`, feeds, or structured data.
 `aria-hidden` because it decorates a label already present in text: a screen
 reader should announce "Photography", not "camera Photography".
 
+### `tag_badges_html(tags)` and `tag_is_linked(tag)`
+
+A post's tags as the badges on post cards, article meta lines and the episode
+tray. A tag links to its tag page only if it has one: `display.tag_min_posts`
+(default 1) is how many posts a tag needs for a page and a feed, and
+build_site() fills `LINKED_TAGS` with the tags that qualify before any page is
+written. Outside a build `LINKED_TAGS` is None and every tag counts as linked.
+The Markdown copy of a post follows the same rule: a linked tag is a Markdown
+link, any other is plain text.
+
+An unlinked badge is `<a class="tag-badge">` with no href - a placeholder
+link, which is neither focusable nor announced as a link - rather than a
+`<span>`, so the theme's `a.tag-badge` rules style it without a stylesheet
+change. A new stylesheet re-versions every page of every site, and avoiding
+uploads like that is the point of the setting.
+
 ### `reading_time_minutes(markdown_text)`
 
 Estimate reading time in whole minutes from a post's Markdown body, at
@@ -1004,7 +1020,10 @@ later one depends on it:
    two ledgers ingest.py reads on the next run.
 5. Emit the paginated homepage and tag pages (`display.page_size` in
    site.yaml), the sitemap,
-   the main feed and one feed per tag (`display.feed_items` each), search-index.json,
+   the main feed and one feed per tag (`display.feed_items` each),
+   where a tag gets a page, a feed, a sitemap entry and a homepage pill only
+   once `display.tag_min_posts` posts carry it (existing_tags.json in step 4
+   still lists every tag), search-index.json,
    llms.txt and the per-page Markdown copies (`site.llms_txt` only), and
    the generated .htaccess.
 6. Write content_pipeline/content/release_state.json (`release.write_state()`).

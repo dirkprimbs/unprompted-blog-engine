@@ -495,6 +495,31 @@ VISIBLE_TAGS = _int('display', 'visible_tags')
 WORDS_PER_MINUTE = _int('display', 'words_per_minute')
 
 
+def _tag_min_posts():
+    """display.tag_min_posts: how many posts a tag needs before it gets a page.
+
+    Optional, default 1: every tag gets a page and a feed, as always. A podcast
+    that tags each episode with its people and places ends up with hundreds of
+    tags that only one episode will ever carry, and each one is a page that
+    lists that same episode again - and a page every site-wide change (a menu
+    entry, a new stylesheet) re-uploads. Below the threshold a tag has no page
+    and no feed, and its badge is shown but not linked. It is still a tag:
+    ingestion still offers it, so the second episode to use it brings its page.
+    """
+    value = (_cfg.get('display') or {}).get('tag_min_posts', 1)
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    if number < 1:
+        _fail(f"❌ '{SITE_CONFIG_PATH}': display.tag_min_posts must be a whole "
+              f"number of at least 1 (got {value!r}).")
+    return number
+
+
+TAG_MIN_POSTS = _tag_min_posts()
+
+
 def _header():
     """The `header:` section: which pieces of engine furniture the header shows.
 

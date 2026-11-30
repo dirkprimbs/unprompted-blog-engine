@@ -36,6 +36,7 @@ from config import (
     AUTHOR_EMAIL, LINK_ABOUT, LINK_MASTODON, FEDIVERSE_CREATOR,
     LINK_BLUESKY, BLUESKY_CREATOR, SITE_TAGLINE, NAV, FOOTER_LINKS,
     PAGE_SIZE, FEED_ITEMS, VISIBLE_TAGS, WORDS_PER_MINUTE, TAG_EMOJI,
+    TAG_MIN_POSTS,
     IMAGE_MAX_WIDTH, IMAGE_JPEG_QUALITY, IMAGE_MIN_BYTES,
     PODCAST, PODCAST_ENABLED, REDIRECTS, ARCHIVE_HEADING,
     SITE_LANGUAGE, THEME, HEADER, same_profile_url, TRANSCRIPT_HEADING,
@@ -84,6 +85,36 @@ def tag_emoji_html(tag):
     if not emoji:
         return ''
     return f'<span class="tag-emoji" aria-hidden="true">{esc(emoji)}</span>'
+
+
+# The tags that have a page (and a feed) this build: every tag carried by at
+# least display.tag_min_posts posts. None until build_site() has counted them,
+# and None means every tag, so helpers called outside a build link everything,
+# as they always did.
+LINKED_TAGS = None
+
+
+def tag_is_linked(tag):
+    return LINKED_TAGS is None or tag in LINKED_TAGS
+
+
+def tag_badges_html(tags):
+    """A post's tags as badges: a link to the tag's page where it has one.
+
+    A tag below display.tag_min_posts has no page, so its badge is an <a>
+    without href - an HTML placeholder link: not focusable, not announced as a
+    link, but still styled by the theme's a.tag-badge rules. A <span> would need
+    a stylesheet change, and a new stylesheet re-versions every page of every
+    site (see _asset_version()), which is the re-upload this setting exists to
+    avoid."""
+    out = []
+    for t in tags:
+        inner = f'{tag_emoji_html(t)}{esc(t)}'
+        if tag_is_linked(t):
+            out.append(f'<a href="{tag_href(slugify_tag(t))}" class="tag-badge">{inner}</a>')
+        else:
+            out.append(f'<a class="tag-badge">{inner}</a>')
+    return "".join(out)
 
 
 def reading_time_minutes(markdown_text):
@@ -1616,7 +1647,7 @@ def pager_html(current_page, total_pages, page_href):
 def generate_post_feed_html(posts_list, title_text, current_page=1, total_pages=1, page_href=home_href):
     cards = []
     for post in posts_list:
-        tags_html = "".join([f'<a href="{tag_href(slugify_tag(t))}" class="tag-badge">{tag_emoji_html(t)}{esc(t)}</a>' for t in post.get('tags', [])])
+        tags_html = tag_badges_html(post.get('tags', []))
         card = f"""
         <div class="post-card">
             <h2><a href="{post_href(post['slug'])}">{esc(post['title'])}</a></h2>
@@ -3000,6 +3031,7 @@ def _post_markdown(post, valid_slugs, older=None, newer=None):
     if post.get('tags'):
         facts.append("Tags: " + ", ".join(
             f"[{_md_link_text(t)}]({_markdown_url(tag_href(slugify_tag(t)))})"
+            if tag_is_linked(t) else _md_link_text(t)
             for t in post['tags']))
     facts.append(f"Web page: {markdown_link_url(SITE_URL + post_href(post['slug']))}")
     lines = [f"# {_one_line(post.get('title'))}", ""]
@@ -3700,6 +3732,18 @@ def build_site():
 
     posts.sort(key=_newest_first_key, reverse=True)
 
+    # Which tags get a page and a feed (display.tag_min_posts). Decided before
+    # any page is written, because every post's badges link only to these.
+    # tags_map itself keeps every tag: existing_tags.json is written from it,
+    # and ingestion has to keep offering a tag for it ever to reach a second post.
+    global LINKED_TAGS
+    LINKED_TAGS = {t for t, tagged in tags_map.items() if len(tagged) >= TAG_MIN_POSTS}
+    page_tags = {t: tags_map[t] for t in tags_map if t in LINKED_TAGS}
+    if len(page_tags) < len(tags_map):
+        print(f"🏷️  {len(page_tags)} of {len(tags_map)} tags have a page; the other "
+              f"{len(tags_map) - len(page_tags)} have fewer than {TAG_MIN_POSTS} "
+              f"posts (display.tag_min_posts).")
+
     # Checked once, against every post, before any page is written. Withheld
     # posts count as known: moderating a thread ahead of its release is not a
     # mistyped slug.
@@ -3715,7 +3759,7 @@ def build_site():
                      if stage_on and PODCAST.get('seasons') else {})
 
     for idx, meta in enumerate(posts):
-        tags_html = "".join([f'<a href="{tag_href(slugify_tag(t))}" class="tag-badge">{tag_emoji_html(t)}{esc(t)}</a>' for t in meta.get('tags', [])])
+        tags_html = tag_badges_html(meta.get('tags', []))
 
         nav_html = ""
         prev_block = ""
@@ -3848,13 +3892,13 @@ def build_site():
                 older=posts[idx + 1] if idx < len(posts) - 1 else None,
                 newer=posts[idx - 1] if idx > 0 else None))
 
-    sorted_tags = sorted(tags_map.keys(), key=lambda t: len(tags_map[t]), reverse=True)
+    sorted_tags = sorted(page_tags.keys(), key=lambda t: len(page_tags[t]), reverse=True)
 
     tag_pills_visible = []
     tag_pills_hidden = []
     
     for i, tag in enumerate(sorted_tags):
-        count = len(tags_map[tag])
+        count = len(page_tags[tag])
         tag_slug = slugify_tag(tag)
         pill = f'<a href="{tag_href(tag_slug)}" class="tag-pill">{tag_emoji_html(tag)}{esc(tag)}<span class="tag-count">({count})</span></a>'
 
@@ -3970,7 +4014,7 @@ def build_site():
                 archive_heading, chunk, current_page_num, total_home_pages,
                 archive_page_href))
 
-    for tag, tagged_posts in tags_map.items():
+    for tag, tagged_posts in page_tags.items():
         tagged_posts.sort(key=_newest_first_key, reverse=True)
         tag_slug = slugify_tag(tag)
         
@@ -4078,8 +4122,9 @@ def build_site():
     # the main feed. tags_map is already populated and its lists were sorted
     # newest-first when the tag pages were built above. Each feed's build date is
     # its OWN newest post, so editing one post only re-uploads the feeds it's
-    # actually in - not every unrelated tag feed.
-    for tag, tagged_posts in tags_map.items():
+    # actually in - not every unrelated tag feed. Only tags with a page have a
+    # feed (display.tag_min_posts): the feed's channel link is that page.
+    for tag, tagged_posts in page_tags.items():
         tag_slug = slugify_tag(tag)
         tag_feed_xml = rss_feed_xml(
             tagged_posts[:FEED_ITEMS],

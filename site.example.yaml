@@ -412,6 +412,15 @@ display:
   # Topic pills shown before the "Show more topics..." fold on the homepage.
   visible_tags: 10
 
+  # Optional (default 1). How many posts a tag needs before it gets its own
+  # page and feed. With 2, a tag only one post carries is shown on that post
+  # but not linked, and has no page - worth it on a site whose posts carry many
+  # one-off tags (the people and places of a history podcast), where those
+  # pages would only repeat their one post and every site-wide change would
+  # upload them all again. The tag stays a tag: ingestion keeps suggesting it,
+  # and the second post to use it brings its page back.
+  # tag_min_posts: 2
+
   # Optional. The heading your transcripts start with, e.g. "Transkript" or
   # "Transcript". Name it and everything from that heading to the END of a post
   # is folded into a collapsed, click-to-expand <details> block, so a long
